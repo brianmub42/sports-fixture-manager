@@ -9,16 +9,20 @@ import ThemeToggle from '../components/ThemeToggle.jsx';
 
 export default function Login() {
   const { login, register, user } = useAuth();
-  const { activeOrg, setActiveOrgSlug, organizations } = useOrganization();
+  const { activeOrg, setActiveOrgSlug } = useOrganization();
   const navigate = useNavigate();
-  const { data: settings } = useSettings();
+  const isRealActiveOrg = Boolean(activeOrg && activeOrg.slug !== 'demo-tournament');
+  const { data: settings } = useSettings({ enabled: Boolean(activeOrg) });
  
-  // If already logged in as superadmin, redirect directly to superadmin console
+  // If already logged in, open the user's console / workspace straight away
   useEffect(() => {
     if (user?.role === 'superadmin') {
-      navigate('/superadmin');
+      navigate('/superadmin', { replace: true });
+    } else if (user?.organization_slug) {
+      setActiveOrgSlug(user.organization_slug);
+      navigate('/', { replace: true });
     }
-  }, [user, navigate]);
+  }, [user, navigate, setActiveOrgSlug]);
 
   const [isRegister, setIsRegister] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -52,13 +56,15 @@ export default function Login() {
   const [forgotError, setForgotError] = useState('');
   const [forgotSuccessMessage, setForgotSuccessMessage] = useState('');
 
-  // If a tenant already has users registered, disable public registration.
+  // If a tenant already has users registered (or no workspace is selected), disable public registration.
   useEffect(() => {
-    if (settings?.has_users && isRegister) {
+    if (isRegister && (!activeOrg || settings?.has_users)) {
       setIsRegister(false);
-      setError('Registration is closed for this workspace. Please sign in or contact your administrator.');
+      if (activeOrg && settings?.has_users) {
+        setError('Registration is closed for this workspace. Please sign in or contact your administrator.');
+      }
     }
-  }, [settings, isRegister]);
+  }, [activeOrg, settings, isRegister]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -67,23 +73,24 @@ export default function Login() {
 
     try {
       let res;
-      const cleanEmail = email.trim().toLowerCase();
+      const cleanInput = email.trim();
       if (isRegister) {
-        res = await register(name.trim(), cleanEmail, password);
+        res = await register(name.trim(), cleanInput.toLowerCase(), password);
       } else {
-        res = await login(cleanEmail, password);
+        res = await login(cleanInput, password);
       }
 
       // If user is Superadmin, go directly to Superadmin Console
       if (res?.user?.role === 'superadmin') {
-        navigate('/superadmin');
+        navigate('/superadmin', { replace: true });
         return;
       }
 
-      if (res?.organization?.slug && setActiveOrgSlug) {
-        setActiveOrgSlug(res.organization.slug);
+      const resolvedSlug = res?.organization?.slug || res?.user?.organization_slug;
+      if (resolvedSlug && setActiveOrgSlug) {
+        setActiveOrgSlug(resolvedSlug, res?.organization || null);
       }
-      navigate('/');
+      navigate('/', { replace: true });
     } catch (err) {
       if (err.response?.data?.code === 'USER_ALREADY_EXISTS') {
         setIsRegister(false);
@@ -183,13 +190,13 @@ export default function Login() {
           <h2 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
             {isRegister ? 'Register Official' : 'Official Sign In'}
           </h2>
-          {activeOrg ? (
+          {isRealActiveOrg ? (
             <p className="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
               Workspace: <span className="font-semibold text-blue-500">{activeOrg.name}</span>
             </p>
           ) : (
             <p className="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-              Sign in to your tournament workspace
+              Sign in with your username or email to open your workspace
             </p>
           )}
         </div>
@@ -233,16 +240,17 @@ export default function Login() {
 
           <div>
             <label className="block text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider mb-1.5">
-              Email Address
+              {isRegister ? 'Email Address' : 'Email or Username'}
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
-                <Mail className="w-4 h-4" />
+                {isRegister ? <Mail className="w-4 h-4" /> : <User className="w-4 h-4" />}
               </div>
               <input
-                type="email"
+                type={isRegister ? 'email' : 'text'}
                 required
-                placeholder="official@sportsday.com"
+                autoComplete={isRegister ? 'email' : 'username'}
+                placeholder={isRegister ? 'official@sportsday.com' : 'Username or official@sportsday.com'}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full bg-gray-50 dark:bg-gray-950 border border-gray-300 dark:border-gray-800 rounded-xl pl-10 pr-4 py-3 text-gray-900 dark:text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all text-sm"
@@ -304,7 +312,7 @@ export default function Login() {
         </form>
 
         {/* Form selector */}
-        {!settings?.has_users && (
+        {isRealActiveOrg && !settings?.has_users && (
           <div className="text-center pt-4 border-t border-gray-150 dark:border-gray-800">
             <button
               onClick={() => setIsRegister(!isRegister)}

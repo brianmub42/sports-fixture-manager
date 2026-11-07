@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useLogStandings } from '../hooks/useStandings.js';
-import { useSports } from '../hooks/useFixtures.js';
+import { useSports, useSettings } from '../hooks/useFixtures.js';
 import TeamPill from '../components/TeamPill.jsx';
 import { Maximize2, Play, Pause, ChevronLeft, ChevronRight, X, Sparkles } from 'lucide-react';
 
 export default function LogStandings() {
   const { data: sports = [], isLoading: loadingSports } = useSports();
+  const { data: settings } = useSettings();
   const { data: log = [], isLoading: loadingLog } = useLogStandings();
   const [isProjectorMode, setIsProjectorMode] = useState(false);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
@@ -102,7 +103,7 @@ export default function LogStandings() {
       <div className="fixed inset-0 bg-slate-950 text-white z-50 flex flex-col p-8 overflow-hidden select-none font-sans">
         {/* Progress Bar Timer */}
         {isPlaying && (
-          <div 
+          <div
             key={currentSlideIndex}
             className="absolute top-0 left-0 h-1 bg-blue-500 origin-left animate-projector-timer w-full"
             style={{ '--timer-duration': `${slideDuration}s` }}
@@ -141,7 +142,7 @@ export default function LogStandings() {
             </div>
 
             {/* Previous slide */}
-            <button 
+            <button
               onClick={() => setCurrentSlideIndex(prev => (prev - 1 + slides.length) % slides.length)}
               className="p-1.5 hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-white cursor-pointer"
               title="Previous Slide (Left Arrow)"
@@ -150,7 +151,7 @@ export default function LogStandings() {
             </button>
 
             {/* Play/Pause */}
-            <button 
+            <button
               onClick={() => setIsPlaying(prev => !prev)}
               className="p-1.5 hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-white cursor-pointer"
               title={isPlaying ? "Pause Slideshow (Spacebar)" : "Start Slideshow (Spacebar)"}
@@ -159,7 +160,7 @@ export default function LogStandings() {
             </button>
 
             {/* Next slide */}
-            <button 
+            <button
               onClick={() => setCurrentSlideIndex(prev => (prev + 1) % slides.length)}
               className="p-1.5 hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-white cursor-pointer"
               title="Next Slide (Right Arrow)"
@@ -168,7 +169,7 @@ export default function LogStandings() {
             </button>
 
             {/* Exit Projector Mode */}
-            <button 
+            <button
               onClick={() => setIsProjectorMode(false)}
               className="p-1.5 hover:bg-red-500/20 rounded-lg transition-colors text-slate-400 hover:text-red-400 cursor-pointer border border-transparent hover:border-red-500/30"
               title="Exit Fullscreen (ESC)"
@@ -225,26 +226,28 @@ export default function LogStandings() {
           )}
 
           {slide.id === 'medals' && (
-            <div className="w-full bg-slate-900/40 border border-slate-800/80 rounded-2xl p-6 backdrop-blur-sm max-w-3xl mx-auto">
-              <div className="grid grid-cols-6 gap-4 text-xs font-bold text-slate-500 uppercase tracking-widest pb-3 border-b border-slate-800 text-center mb-4">
+            <div className="w-full bg-slate-900/40 border border-slate-800/80 rounded-2xl p-6 backdrop-blur-sm max-w-4xl mx-auto">
+              <div className="grid grid-cols-7 gap-4 text-xs font-bold text-slate-500 uppercase tracking-widest pb-3 border-b border-slate-800 text-center mb-4">
                 <span>Rank</span>
                 <span className="text-left col-span-2">Team</span>
                 <span className="text-yellow-500">Gold</span>
                 <span className="text-slate-300">Silver</span>
                 <span className="text-amber-600">Bronze</span>
+                <span className="text-blue-400">Total Medals</span>
               </div>
               <div className="space-y-4">
                 {displayTeams.map((d, idx) => (
-                  <div key={d.code} className="grid grid-cols-6 gap-4 items-center text-center text-xl hover:bg-slate-800/20 py-2 rounded-xl transition-all duration-150">
+                  <div key={d.code} className="grid grid-cols-7 gap-4 items-center text-center text-xl hover:bg-slate-800/20 py-2 rounded-xl transition-all duration-150">
                     <span className={`font-mono font-bold ${idx === 0 ? 'text-yellow-400 text-2xl' : idx === 1 ? 'text-slate-300 text-xl' : idx === 2 ? 'text-amber-600 text-xl' : 'text-slate-500'}`}>
                       {idx + 1}
                     </span>
                     <span className="text-left col-span-2">
                       <TeamPill code={d.code} name={d.name} logoUrl={d.logo_url} size="lg" />
                     </span>
-                    <span className="font-extrabold text-yellow-400 font-mono">{d.gold}</span>
-                    <span className="font-extrabold text-slate-300 font-mono">{d.silver}</span>
-                    <span className="font-extrabold text-amber-600 font-mono">{d.bronze}</span>
+                    <span className="font-extrabold text-yellow-400 font-mono">{d.gold ?? 0}</span>
+                    <span className="font-extrabold text-slate-300 font-mono">{d.silver ?? 0}</span>
+                    <span className="font-extrabold text-amber-600 font-mono">{d.bronze ?? 0}</span>
+                    <span className="font-extrabold text-blue-400 font-mono">{d.medals ?? ((d.gold || 0) + (d.silver || 0) + (d.bronze || 0))}</span>
                   </div>
                 ))}
               </div>
@@ -300,10 +303,37 @@ export default function LogStandings() {
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-4 border-b border-gray-150 dark:border-gray-800 pb-3">
           <div>
             <div className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">
-              Overall Championship Log — All Sports Combined
+              Overall Championship Log — Combined Medal &amp; Points Standings
             </div>
-            <div className="text-xs text-gray-400">
-              Points per sport: Gold=10 · Silver=7 · Bronze=5 · 4th=3 · 5th=2 · 6th=1
+            <div className="text-xs text-gray-400 space-y-0.5">
+              <div>
+                <span className="font-semibold text-gray-500 dark:text-gray-300">Individual:</span>{' '}
+                {settings?.points_allocation
+                  ? Object.entries(settings.points_allocation)
+                    .filter(([, v]) => Number(v) > 0)
+                    .sort(([a], [b]) => Number(a) - Number(b))
+                    .map(([k, v]) => {
+                      const n = Number(k);
+                      const lbl = n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`;
+                      return `${lbl}=${v}pts`;
+                    })
+                    .join(' · ')
+                  : '1st=10 · 2nd=8 · 3rd=6 · 4th=5'}
+              </div>
+              {settings?.relay_points_allocation && Object.keys(settings.relay_points_allocation).length > 0 && (
+                <div className="text-emerald-600 dark:text-emerald-400">
+                  <span className="font-semibold">Relays:</span>{' '}
+                  {Object.entries(settings.relay_points_allocation)
+                    .filter(([, v]) => Number(v) > 0)
+                    .sort(([a], [b]) => Number(a) - Number(b))
+                    .map(([k, v]) => {
+                      const n = Number(k);
+                      const lbl = n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`;
+                      return `${lbl}=${v}pts`;
+                    })
+                    .join(' · ')}
+                </div>
+              )}
             </div>
           </div>
           <button
@@ -324,12 +354,16 @@ export default function LogStandings() {
             <thead>
               <tr className="border-b border-gray-150 dark:border-gray-800 text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                 <th className="py-2.5 px-3 min-w-[180px]">Team</th>
+                <th className="py-2.5 px-2 text-center text-yellow-600 dark:text-yellow-400">🥇 Gold</th>
+                <th className="py-2.5 px-2 text-center text-gray-500 dark:text-gray-300">🥈 Silver</th>
+                <th className="py-2.5 px-2 text-center text-amber-700 dark:text-amber-500">🥉 Bronze</th>
+                <th className="py-2.5 px-2 text-center text-amber-800 dark:text-amber-300">Medals</th>
                 {sports.map(s => (
-                  <th key={s.id} className="py-2.5 px-3 text-center min-w-[120px] font-semibold text-gray-700 dark:text-gray-300">
+                  <th key={s.id} className="py-2.5 px-3 text-center min-w-[110px] font-semibold text-gray-700 dark:text-gray-300">
                     {s.name}
                   </th>
                 ))}
-                <th className="py-2.5 px-3 text-center font-bold text-gray-900 dark:text-white w-20">Total</th>
+                <th className="py-2.5 px-3 text-center font-bold text-gray-900 dark:text-white w-20">Total Pts</th>
                 <th className="py-2.5 px-3 w-16 text-center font-bold text-gray-700 dark:text-gray-300">Rank</th>
               </tr>
             </thead>
@@ -337,6 +371,10 @@ export default function LogStandings() {
               {log?.map((d, i) => {
                 const pct = Math.round((d.total / maxTotal) * 100);
                 const barColor = i === 0 ? 'bg-green-500' : i === 1 ? 'bg-blue-500' : i === 2 ? 'bg-emerald-500' : 'bg-gray-400';
+                const g = d.gold ?? 0;
+                const s = d.silver ?? 0;
+                const b = d.bronze ?? 0;
+                const totalMedals = d.medals ?? (g + s + b);
                 return (
                   <tr key={d.code} className="hover:bg-gray-50 dark:hover:bg-gray-800/30 transition-colors">
                     <td className="py-3 px-3">
@@ -345,10 +383,14 @@ export default function LogStandings() {
                         <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
                       </div>
                     </td>
-                    {sports.map(s => {
-                      const pts = getSportPoints(d, s);
+                    <td className="py-3 px-2 text-center font-mono font-bold text-yellow-600 dark:text-yellow-400">{g}</td>
+                    <td className="py-3 px-2 text-center font-mono font-bold text-gray-500 dark:text-gray-300">{s}</td>
+                    <td className="py-3 px-2 text-center font-mono font-bold text-amber-700 dark:text-amber-500">{b}</td>
+                    <td className="py-3 px-2 text-center font-mono font-extrabold text-amber-800 dark:text-amber-300">{totalMedals}</td>
+                    {sports.map(sp => {
+                      const pts = getSportPoints(d, sp);
                       return (
-                        <td key={s.id} className="py-3 px-3 text-center text-gray-700 dark:text-gray-300 font-mono">
+                        <td key={sp.id} className="py-3 px-3 text-center text-gray-700 dark:text-gray-300 font-mono">
                           {pts > 0 ? pts : '—'}
                         </td>
                       );
@@ -357,12 +399,11 @@ export default function LogStandings() {
                       {d.total}
                     </td>
                     <td className="py-3 px-3 text-center">
-                      <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
-                        i === 0 ? 'bg-yellow-400 text-yellow-900 shadow-xs' :
-                        i === 1 ? 'bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-100' :
-                        i === 2 ? 'bg-amber-500 text-white' :
-                        'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
-                      }`}>
+                      <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${i === 0 ? 'bg-yellow-400 text-yellow-900 shadow-xs' :
+                          i === 1 ? 'bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-100' :
+                            i === 2 ? 'bg-amber-500 text-white' :
+                              'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
+                        }`}>
                         {i + 1}
                       </span>
                     </td>
@@ -395,18 +436,27 @@ export default function LogStandings() {
           </div>
         </div>
         <div className="k-card">
-          <div className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-3">Medal Breakdown</div>
+          <div className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-3">Medal Breakdown (Gold + Silver + Bronze = Total)</div>
           <div className="space-y-2">
-            {log?.map(d => (
-              <div key={d.code} className="flex items-center gap-2 text-sm">
-                <TeamPill code={d.code} name={d.name} logoUrl={d.logo_url} />
-                <span className="ml-auto flex gap-3">
-                  <span className="text-amber-600 font-semibold">{d.gold}G</span>
-                  <span className="text-gray-500 font-semibold">{d.silver}S</span>
-                  <span className="text-amber-800 font-semibold">{d.bronze}B</span>
-                </span>
-              </div>
-            ))}
+            {log?.map(d => {
+              const g = d.gold ?? 0;
+              const s = d.silver ?? 0;
+              const b = d.bronze ?? 0;
+              const totalMedals = d.medals ?? (g + s + b);
+              return (
+                <div key={d.code} className="flex items-center gap-2 text-sm">
+                  <TeamPill code={d.code} name={d.name} logoUrl={d.logo_url} />
+                  <span className="ml-auto flex items-center gap-3">
+                    <span className="text-amber-600 font-semibold">{g}G</span>
+                    <span className="text-gray-500 font-semibold">{s}S</span>
+                    <span className="text-amber-800 font-semibold">{b}B</span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-xs font-bold">
+                      = {totalMedals}
+                    </span>
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

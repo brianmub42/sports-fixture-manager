@@ -9,18 +9,25 @@ import { mediaApi, athleticsApi, publicApi } from '../api.js';
 import TeamPill from '../components/TeamPill.jsx';
 import MatchTimerDisplay from '../components/MatchTimerDisplay.jsx';
 import { Trophy, Clock, Tv, Award, Zap, Sparkles, Megaphone, Timer, Play, X, Flame } from 'lucide-react';
+import { isHeadToHeadMatchFixture, resolveSportScoringMode } from '../utils/tournamentReports.js';
+import {
+  detectFixtureScoringSystem,
+  formatTeamSideScore,
+  formatMatchScoreInline,
+  formatMatchScoreSubline
+} from '../utils/sportScoringUtils.js';
 
 export default function TvMode() {
   const { eventSlug } = useParams();
   const queryClient = useQueryClient();
   const socket = useSocket();
 
-  // If viewing via /watch/:eventSlug/display, ensure tenant slug is in localStorage for Axios
+  // Join the event's live socket room without polluting persistent workspace localStorage
   useEffect(() => {
-    if (eventSlug) {
-      localStorage.setItem('organization_slug', eventSlug);
+    if (socket && eventSlug) {
+      socket.emit('join-tenant', eventSlug);
     }
-  }, [eventSlug]);
+  }, [socket, eventSlug]);
 
   const { data: liveFixtures, isLoading: loadingLive } = useFixtures({ status: 'live' });
   const { data: upcomingFixtures } = useFixtures({ status: 'upcoming' });
@@ -288,10 +295,11 @@ export default function TvMode() {
   }
 
   if (completedFixtures && completedFixtures.length > 0) {
+    const allCompletedPlacement = completedFixtures.every(f => !isHeadToHeadMatchFixture(f));
     slides.push({
       id: 'results',
       title: 'Recent Results',
-      subtitle: 'Latest completed matches',
+      subtitle: allCompletedPlacement ? 'Latest completed events & podiums' : 'Latest completed matches',
       icon: Trophy,
       colorClass: 'text-green-400',
       duration: 10,
@@ -300,10 +308,11 @@ export default function TvMode() {
   }
 
   if (upcomingFixtures && upcomingFixtures.length > 0) {
+    const allUpcomingPlacement = upcomingFixtures.every(f => !isHeadToHeadMatchFixture(f));
     slides.push({
       id: 'upcoming',
-      title: 'Upcoming Matches',
-      subtitle: 'Matches scheduled to play next',
+      title: allUpcomingPlacement ? 'Upcoming Events' : 'Upcoming Matches',
+      subtitle: allUpcomingPlacement ? 'Events scheduled next' : 'Matches scheduled to play next',
       icon: Clock,
       colorClass: 'text-blue-400',
       duration: 10,
@@ -520,15 +529,27 @@ export default function TvMode() {
                   <span className="bg-gray-900 px-3 py-1 rounded-full">{f.sport_name}</span>
                   <span>{f.venue_name}</span>
                 </div>
-                {f.scoring_type === 'placement' || f.sport_name === 'Athletics' ? (
-                  <div className="text-lg font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-400 to-orange-400 py-1 flex items-center gap-2">
-                    🏆 <span className="truncate">{f.team_a_name}</span>
+                {!isHeadToHeadMatchFixture(f) || resolveSportScoringMode({ scoring_type: f.scoring_type, name: f.sport_name }) === 'placement' ? (
+                  <div className="space-y-1 py-1">
+                    <div className="text-lg font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-400 to-orange-400 flex items-center gap-2">
+                      🏆 <span className="truncate">{f.team_a_name}</span>
+                    </div>
+                    {f.team_b_name && (
+                      <div className="text-sm font-bold text-gray-300 truncate">{f.team_b_name}</div>
+                    )}
                   </div>
                 ) : (
-                  <div className="flex justify-between items-center text-lg font-black">
-                    <span className={f.score_a > f.score_b ? 'text-white' : 'text-gray-400'}>{f.team_a_code} ({f.score_a})</span>
-                    <span className="text-gray-700 font-normal text-sm font-mono uppercase tracking-widest px-2">FT</span>
-                    <span className={f.score_b > f.score_a ? 'text-white' : 'text-gray-400'}>{f.team_b_code} ({f.score_b})</span>
+                  <div className="space-y-1">
+                    <div className="flex justify-between items-center text-lg font-black gap-3">
+                      <span className={f.score_a > f.score_b ? 'text-white' : 'text-gray-300'}>{f.team_a_code}</span>
+                      <span className="text-emerald-400 font-mono text-base text-center">{formatMatchScoreInline(f)}</span>
+                      <span className={f.score_b > f.score_a ? 'text-white' : 'text-gray-300'}>{f.team_b_code}</span>
+                    </div>
+                    {detectFixtureScoringSystem(f) === 'cricket_runs' && formatMatchScoreSubline(f) && (
+                      <div className="text-center text-xs font-bold text-amber-400">
+                        {formatMatchScoreSubline(f)}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -545,9 +566,9 @@ export default function TvMode() {
                   <span className="bg-gray-900 px-3 py-1 rounded-full">{f.sport_name}</span>
                   <span className="text-blue-400 font-mono">{f.time || new Date(f.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                 </div>
-                {f.scoring_type === 'placement' || f.sport_name === 'Athletics' ? (
+                {!isHeadToHeadMatchFixture(f) || resolveSportScoringMode({ scoring_type: f.scoring_type, name: f.sport_name }) === 'placement' ? (
                   <div className="text-lg font-black text-gray-300 truncate py-1">
-                    🏃 {f.team_a_name}
+                    🏅 {f.team_a_name}
                   </div>
                 ) : (
                   <div className="flex items-center justify-between text-lg font-black">
@@ -999,29 +1020,55 @@ export default function TvMode() {
                         <div className="flex items-center justify-center p-6 bg-gray-950/60 rounded-2xl border border-gray-800/80">
                           <span className="text-2xl font-black text-amber-400">{f.team_a_name}</span>
                         </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-6 my-4">
-                          {/* Team A */}
-                          <div className="flex-1 flex flex-col items-center gap-3">
-                            <TeamPill code={f.team_a_code} name={f.team_a_name} logoUrl={f.team_a_logo} />
-                            <span className="text-6xl font-black font-mono tracking-tight text-white">{f.score_a !== null ? f.score_a : 0}</span>
-                          </div>
+                      ) : (() => {
+                        const sideA = formatTeamSideScore(f, 'A');
+                        const sideB = formatTeamSideScore(f, 'B');
+                        const subline = formatMatchScoreSubline(f);
+                        const isTennis = detectFixtureScoringSystem(f) === 'sets_games';
+                        return (
+                          <div className="my-4 space-y-4">
+                            <div className="flex items-center justify-between gap-6">
+                              {/* Team A */}
+                              <div className="flex-1 flex flex-col items-center gap-2">
+                                <div className="flex items-center gap-2">
+                                  {isTennis && f.score_details?.serving === 'A' && <span className="text-lg">🎾</span>}
+                                  <TeamPill code={f.team_a_code} name={f.team_a_name} logoUrl={f.team_a_logo} />
+                                </div>
+                                <span className="text-5xl xl:text-6xl font-black font-mono tracking-tight text-white">{sideA.primary}</span>
+                                {sideA.secondary && (
+                                  <span className="text-sm font-mono font-bold text-emerald-400">{sideA.secondary}</span>
+                                )}
+                              </div>
 
-                          {/* Center Divider / Timer */}
-                          <div className="flex flex-col items-center gap-3 shrink-0">
-                            <MatchTimerDisplay fixtureId={f.id} initialDurationMinutes={f.duration_minutes || 10} />
-                            <span className="text-xs uppercase font-extrabold tracking-widest px-3 py-1 bg-gray-800 rounded-full text-gray-400">
-                              {f.round || 'Round'}
-                            </span>
-                          </div>
+                              {/* Center Divider / Timer */}
+                              <div className="flex flex-col items-center gap-3 shrink-0">
+                                <MatchTimerDisplay fixtureId={f.id} initialDurationMinutes={f.duration_minutes || 10} />
+                                <span className="text-xs uppercase font-extrabold tracking-widest px-3 py-1 bg-gray-800 rounded-full text-gray-400">
+                                  {f.round || 'Round'}
+                                </span>
+                              </div>
 
-                          {/* Team B */}
-                          <div className="flex-1 flex flex-col items-center gap-3">
-                            <TeamPill code={f.team_b_code} name={f.team_b_name} logoUrl={f.team_b_logo} />
-                            <span className="text-6xl font-black font-mono tracking-tight text-white">{f.score_b !== null ? f.score_b : 0}</span>
+                              {/* Team B */}
+                              <div className="flex-1 flex flex-col items-center gap-2">
+                                <div className="flex items-center gap-2">
+                                  <TeamPill code={f.team_b_code} name={f.team_b_name} logoUrl={f.team_b_logo} />
+                                  {isTennis && f.score_details?.serving === 'B' && <span className="text-lg">🎾</span>}
+                                </div>
+                                <span className="text-5xl xl:text-6xl font-black font-mono tracking-tight text-white">{sideB.primary}</span>
+                                {sideB.secondary && (
+                                  <span className="text-sm font-mono font-bold text-emerald-400">{sideB.secondary}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {subline && (
+                              <div className="text-center py-2 px-4 rounded-2xl bg-gray-950/70 border border-gray-800 text-sm font-mono font-bold text-amber-300">
+                                {subline}
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   ))
                 ) : (

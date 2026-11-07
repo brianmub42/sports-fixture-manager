@@ -6,7 +6,7 @@ import { useMobileAuth } from '../../contexts/MobileAuthContext';
 
 export default function MobileScorekeeperStandings() {
   const { colors, isDark } = useMobileTheme();
-  const { token, orgSlug } = useMobileAuth();
+  const { token, activeOrgSlug } = useMobileAuth();
 
   const [standings, setStandings] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -30,9 +30,12 @@ export default function MobileScorekeeperStandings() {
     }
 
     try {
+      const headers = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (activeOrgSlug) headers['X-Organization-Slug'] = activeOrgSlug;
+
       const res = await axios.get('/api/standings/log', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        params: orgSlug ? { orgSlug } : {},
+        headers,
       });
       const data = Array.isArray(res.data) ? res.data : [];
       setStandings(data);

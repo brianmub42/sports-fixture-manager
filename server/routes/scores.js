@@ -2,17 +2,20 @@ import { Router } from 'express';
 import { query } from '../db.js';
 import { authMiddleware, requireScorekeeperOrAdmin } from '../middleware/auth.js';
 import { notifyScoreUpdate, checkAndNotifyLeaderChange } from '../services/notificationService.js';
+import { classifySport } from '../lib/sportClassifier.js';
+import { normalizeScoreSubmission } from '../lib/scoringEngine.js';
 
 const router = Router();
 const pendingScores = new Map();
 
 // PATCH /api/scores/:id (Scorekeeper/Admin)
 router.patch('/:id', authMiddleware, requireScorekeeperOrAdmin, async (req, res) => {
-  const { score_a, score_b, playerId, pointsScored } = req.body;
+  const { score_a, score_b, score_details, winner_id: winnerIdOverride, playerId, pointsScored } = req.body;
   const isLiveUpdate = req.body.is_live === true || req.body.status === 'live' || req.body.status === 'in_progress';
   const requestId = req.body.requestId || req.body.request_id || req.headers['idempotency-key'] || req.headers['x-request-id'];
   const fixtureId = req.params.id;
-  const key = `score:${fixtureId}:${score_a}:${score_b}:${playerId || 'none'}:${pointsScored || 0}:${isLiveUpdate ? 'live' : 'final'}`;
+  const detailsHash = score_details ? JSON.stringify(score_details) : 'nodetails';
+  const key = `score:${fixtureId}:${score_a}:${score_b}:${detailsHash}:${winnerIdOverride || 'auto'}:${playerId || 'none'}:${pointsScored || 0}:${isLiveUpdate ? 'live' : 'final'}:${requestId || ''}`;
 
   if (pendingScores.has(key)) {
     console.log('[Idempotency] Duplicate score request detected, sharing promise for key:', key);
@@ -32,12 +35,14 @@ router.patch('/:id', authMiddleware, requireScorekeeperOrAdmin, async (req, res)
   }
 
   const promise = (async () => {
-    // Get fixture details with team names for notifications
+    // Get fixture details with team names and sport scoring rules
     const fixtureRes = await query(`
-      SELECT f.*, ta.name as team_a_name, tb.name as team_b_name, o.slug as org_slug
+      SELECT f.*, ta.name as team_a_name, tb.name as team_b_name, o.slug as org_slug,
+             s.name as sport_name, s.scoring_system, s.scoring_rules
       FROM fixtures f
       LEFT JOIN teams ta ON f.team_a_id = ta.id
       LEFT JOIN teams tb ON f.team_b_id = tb.id
+      LEFT JOIN sports s ON f.sport_id = s.id
       LEFT JOIN organizations o ON f.organization_id = o.id
       WHERE f.id = $1 AND f.organization_id = $2
     `, [fixtureId, req.orgId]);
@@ -50,7 +55,15 @@ router.patch('/:id', authMiddleware, requireScorekeeperOrAdmin, async (req, res)
       // Check if it's a retry of the same requestId
       if (requestId && fixture.last_request_id === requestId) {
         console.log('[Idempotency] Request is a retry of a completed submission. Returning recorded result.');
-        return { success: true, fixtureId, score_a: fixture.score_a, score_b: fixture.score_b, status: fixture.status };
+        return {
+          success: true,
+          fixtureId,
+          score_a: fixture.score_a,
+          score_b: fixture.score_b,
+          score_details: fixture.score_details,
+          winner_id: fixture.winner_id,
+          status: fixture.status
+        };
       }
       // Otherwise, raise conflict
       const err = new Error('Result already recorded for this fixture');
@@ -58,35 +71,60 @@ router.patch('/:id', authMiddleware, requireScorekeeperOrAdmin, async (req, res)
       err.existingResult = {
         score_a: fixture.score_a,
         score_b: fixture.score_b,
+        score_details: fixture.score_details,
         submittedBy: fixture.submitted_by,
         submittedAt: fixture.submitted_at
       };
       throw err;
     }
 
-    let winnerId = null;
-    let status = isLiveUpdate ? 'live' : 'completed';
+    const sportProfile = classifySport(fixture.sport_name, {
+      scoring_system: fixture.scoring_system,
+      scoring_rules: fixture.scoring_rules
+    });
 
-    if (!isLiveUpdate) {
-      if (score_a > score_b) winnerId = fixture.team_a_id;
-      else if (score_b > score_a) winnerId = fixture.team_b_id;
-      else status = 'draw';
-    }
+    const normalized = normalizeScoreSubmission({
+      scoringSystem: sportProfile.scoring_system,
+      scoringRules: sportProfile.scoring_rules,
+      scoreA: score_a,
+      scoreB: score_b,
+      scoreDetails: score_details,
+      existingDetails: fixture.score_details,
+      teamAId: fixture.team_a_id,
+      teamBId: fixture.team_b_id,
+      winnerIdOverride,
+      isLive: isLiveUpdate
+    });
+
+    const finalScoreA = normalized.score_a;
+    const finalScoreB = normalized.score_b;
+    const finalDetails = normalized.score_details;
+    const winnerId = normalized.winner_id;
+    const status = normalized.status;
 
     // Update fixture
     await query(`
       UPDATE fixtures 
-      SET score_a = $1, score_b = $2, winner_id = $3, status = $4, submitted_by = $5, 
-          submitted_at = CASE WHEN $4 IN ('completed', 'draw') THEN NOW() ELSE submitted_at END,
-          last_request_id = $6, updated_at = NOW()
-      WHERE id = $7
-    `, [score_a, score_b, winnerId, status, req.user.name || req.user.email || 'Official', requestId || null, fixtureId]);
+      SET score_a = $1, score_b = $2, score_details = $3, winner_id = $4, status = $5, submitted_by = $6, 
+          submitted_at = CASE WHEN $5 IN ('completed', 'draw') THEN NOW() ELSE submitted_at END,
+          last_request_id = $7, updated_at = NOW()
+      WHERE id = $8
+    `, [
+      finalScoreA,
+      finalScoreB,
+      finalDetails ? JSON.stringify(finalDetails) : null,
+      winnerId,
+      status,
+      req.user.name || req.user.email || 'Official',
+      requestId || null,
+      fixtureId
+    ]);
 
     // Log the change
     await query(`
       INSERT INTO score_logs (fixture_id, user_id, old_score_a, old_score_b, new_score_a, new_score_b)
       VALUES ($1, $2, $3, $4, $5, $6)
-    `, [fixtureId, req.user.id, fixture.score_a, fixture.score_b, score_a, score_b]);
+    `, [fixtureId, req.user.id, fixture.score_a, fixture.score_b, finalScoreA, finalScoreB]);
 
     // Record player stat if provided
     if (playerId) {
@@ -134,8 +172,22 @@ router.patch('/:id', authMiddleware, requireScorekeeperOrAdmin, async (req, res)
 
     // Broadcast update
     if (req.io) {
-      req.io.to(`tenant-${req.orgId}`).emit('score-updated', { fixtureId, score_a, score_b, winner_id: winnerId, status });
-      req.io.to(`tenant-${req.orgId}`).emit('fixture-updated', { id: fixtureId, score_a, score_b, status, winner_id: winnerId });
+      req.io.to(`tenant-${req.orgId}`).emit('score-updated', {
+        fixtureId,
+        score_a: finalScoreA,
+        score_b: finalScoreB,
+        score_details: finalDetails,
+        winner_id: winnerId,
+        status
+      });
+      req.io.to(`tenant-${req.orgId}`).emit('fixture-updated', {
+        id: fixtureId,
+        score_a: finalScoreA,
+        score_b: finalScoreB,
+        score_details: finalDetails,
+        status,
+        winner_id: winnerId
+      });
     }
 
     // Invalidate standings cache on write
@@ -157,8 +209,9 @@ router.patch('/:id', authMiddleware, requireScorekeeperOrAdmin, async (req, res)
         fixture,
         oldScoreA: fixture.score_a,
         oldScoreB: fixture.score_b,
-        newScoreA: score_a,
-        newScoreB: score_b,
+        newScoreA: finalScoreA,
+        newScoreB: finalScoreB,
+        scoreSummary: normalized.summary,
         status
       }).catch(err => console.error('[Push Service] Score notification error:', err));
 
@@ -168,7 +221,16 @@ router.patch('/:id', authMiddleware, requireScorekeeperOrAdmin, async (req, res)
       }).catch(err => console.error('[Push Service] Leader check error:', err));
     }
 
-    return { success: true, fixtureId, score_a, score_b, status, is_live: isLiveUpdate };
+    return {
+      success: true,
+      fixtureId,
+      score_a: finalScoreA,
+      score_b: finalScoreB,
+      score_details: finalDetails,
+      winner_id: winnerId,
+      status,
+      is_live: isLiveUpdate
+    };
   })();
 
   pendingScores.set(key, promise);
@@ -251,20 +313,22 @@ router.patch('/:id/status', authMiddleware, requireScorekeeperOrAdmin, async (re
 // POST /api/scores/:id/correct
 // Allows an authorized scorekeeper or admin to overwrite an already-recorded result.
 router.post('/:id/correct', authMiddleware, requireScorekeeperOrAdmin, async (req, res) => {
-  const { score_a, score_b } = req.body;
+  const { score_a, score_b, score_details, winner_id: winnerIdOverride } = req.body;
   const fixtureId = req.params.id;
 
-  if (score_a === undefined || score_b === undefined) {
-    return res.status(400).json({ error: 'Both score_a and score_b are required' });
+  if ((score_a === undefined || score_b === undefined) && !score_details) {
+    return res.status(400).json({ error: 'Both score_a and score_b (or score_details) are required' });
   }
 
   try {
-    // Get fixture details with team names for notifications
+    // Get fixture details with team names and sport scoring rules
     const fixtureRes = await query(`
-      SELECT f.*, ta.name as team_a_name, tb.name as team_b_name, o.slug as org_slug
+      SELECT f.*, ta.name as team_a_name, tb.name as team_b_name, o.slug as org_slug,
+             s.name as sport_name, s.scoring_system, s.scoring_rules
       FROM fixtures f
       LEFT JOIN teams ta ON f.team_a_id = ta.id
       LEFT JOIN teams tb ON f.team_b_id = tb.id
+      LEFT JOIN sports s ON f.sport_id = s.id
       LEFT JOIN organizations o ON f.organization_id = o.id
       WHERE f.id = $1 AND f.organization_id = $2
     `, [fixtureId, req.orgId]);
@@ -274,25 +338,50 @@ router.post('/:id/correct', authMiddleware, requireScorekeeperOrAdmin, async (re
       return res.status(404).json({ error: 'Fixture not found' });
     }
 
-    // Determine winner
-    let winnerId = null;
-    let status = 'completed';
-    if (score_a > score_b) winnerId = fixture.team_a_id;
-    else if (score_b > score_a) winnerId = fixture.team_b_id;
-    else status = 'draw';
+    const sportProfile = classifySport(fixture.sport_name, {
+      scoring_system: fixture.scoring_system,
+      scoring_rules: fixture.scoring_rules
+    });
+
+    const normalized = normalizeScoreSubmission({
+      scoringSystem: sportProfile.scoring_system,
+      scoringRules: sportProfile.scoring_rules,
+      scoreA: score_a,
+      scoreB: score_b,
+      scoreDetails: score_details,
+      existingDetails: fixture.score_details,
+      teamAId: fixture.team_a_id,
+      teamBId: fixture.team_b_id,
+      winnerIdOverride,
+      isLive: false
+    });
+
+    const finalScoreA = normalized.score_a;
+    const finalScoreB = normalized.score_b;
+    const finalDetails = normalized.score_details;
+    const winnerId = normalized.winner_id;
+    const status = normalized.status;
 
     // Update fixture
     await query(`
       UPDATE fixtures 
-      SET score_a = $1, score_b = $2, winner_id = $3, status = $4, submitted_by = $5, submitted_at = NOW(), updated_at = NOW()
-      WHERE id = $6
-    `, [score_a, score_b, winnerId, status, req.user.name || req.user.email || 'Official', fixtureId]);
+      SET score_a = $1, score_b = $2, score_details = $3, winner_id = $4, status = $5, submitted_by = $6, submitted_at = NOW(), updated_at = NOW()
+      WHERE id = $7
+    `, [
+      finalScoreA,
+      finalScoreB,
+      finalDetails ? JSON.stringify(finalDetails) : null,
+      winnerId,
+      status,
+      req.user.name || req.user.email || 'Official',
+      fixtureId
+    ]);
 
     // Log the correction in score_logs
     await query(`
       INSERT INTO score_logs (fixture_id, user_id, old_score_a, old_score_b, new_score_a, new_score_b)
       VALUES ($1, $2, $3, $4, $5, $6)
-    `, [fixtureId, req.user.id, fixture.score_a, fixture.score_b, score_a, score_b]);
+    `, [fixtureId, req.user.id, fixture.score_a, fixture.score_b, finalScoreA, finalScoreB]);
 
     // Update playoff advancement if applicable (in case winner changed)
     if (fixture.round) {
@@ -333,7 +422,22 @@ router.post('/:id/correct', authMiddleware, requireScorekeeperOrAdmin, async (re
 
     // Broadcast update
     if (req.io) {
-      req.io.to(`tenant-${req.orgId}`).emit('score-updated', { fixtureId, score_a, score_b, winner_id: winnerId });
+      req.io.to(`tenant-${req.orgId}`).emit('score-updated', {
+        fixtureId,
+        score_a: finalScoreA,
+        score_b: finalScoreB,
+        score_details: finalDetails,
+        winner_id: winnerId,
+        status
+      });
+      req.io.to(`tenant-${req.orgId}`).emit('fixture-updated', {
+        id: fixtureId,
+        score_a: finalScoreA,
+        score_b: finalScoreB,
+        score_details: finalDetails,
+        status,
+        winner_id: winnerId
+      });
     }
 
     // Invalidate standings cache on write
@@ -354,8 +458,9 @@ router.post('/:id/correct', authMiddleware, requireScorekeeperOrAdmin, async (re
       fixture,
       oldScoreA: fixture.score_a,
       oldScoreB: fixture.score_b,
-      newScoreA: score_a,
-      newScoreB: score_b,
+      newScoreA: finalScoreA,
+      newScoreB: finalScoreB,
+      scoreSummary: normalized.summary,
       status
     }).catch(err => console.error('[Push Service] Score notification error:', err));
 
@@ -364,7 +469,15 @@ router.post('/:id/correct', authMiddleware, requireScorekeeperOrAdmin, async (re
       orgSlug: fixture.org_slug || req.orgSlug
     }).catch(err => console.error('[Push Service] Leader check error:', err));
 
-    res.json({ success: true, fixtureId, score_a, score_b, status });
+    res.json({
+      success: true,
+      fixtureId,
+      score_a: finalScoreA,
+      score_b: finalScoreB,
+      score_details: finalDetails,
+      winner_id: winnerId,
+      status
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

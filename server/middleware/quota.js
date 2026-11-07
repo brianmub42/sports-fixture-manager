@@ -204,7 +204,7 @@ export async function checkStorageQuota(req, res, next) {
     if (isCallerSuperadmin(req)) return next();
     if (!req.orgId || !req.file) return next();
 
-    const quotaMb = req.orgInfo?.storage_quota_mb || 500;
+    const quotaMb = req.orgInfo?.storage_quota_mb || 2000;
     const maxBytes = quotaMb * 1024 * 1024;
 
     const currentUsage = await getWorkspaceStorageUsage(req.orgId);

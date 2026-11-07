@@ -86,7 +86,11 @@ export async function cacheEventData(fixtures = [], teams = [], sports = []) {
     sportStore.put({
       id: s.id,
       name: s.name,
-      scoring_type: s.scoring_type || 'points'
+      scoring_type: s.scoring_type || 'points',
+      scoring_system: s.scoring_system || 'standard_points',
+      scoring_rules: s.scoring_rules || {},
+      win_points: s.win_points,
+      draw_points: s.draw_points
     });
   }
 
@@ -96,6 +100,9 @@ export async function cacheEventData(fixtures = [], teams = [], sports = []) {
       id: f.id,
       sport_id: f.sport_id,
       sport_name: f.sport_name,
+      scoring_type: f.scoring_type || null,
+      scoring_system: f.scoring_system || null,
+      scoring_rules: f.scoring_rules || null,
       team_a_id: f.team_a_id,
       team_a_code: f.team_a_code || f.team_a_name?.substring(0, 3).toUpperCase(),
       team_a_name: f.team_a_name,
@@ -106,6 +113,8 @@ export async function cacheEventData(fixtures = [], teams = [], sports = []) {
       team_b_color: f.team_b_color || '#dc2626',
       score_a: f.score_a,
       score_b: f.score_b,
+      score_details: f.score_details || null,
+      winner_id: f.winner_id || null,
       status: f.status || 'upcoming',
       round: f.round || 'Round 1',
       venue_name: f.venue_name || f.venue || 'Main Court',
@@ -167,12 +176,13 @@ export async function getOfflineSports() {
 }
 
 // Save result offline (enqueue to sync_queue and update local fixture cache optimistically)
-export async function saveFixtureResultOffline(uuid, fixtureId, scoreA, scoreB, playerId = null, pointsScored = null) {
+export async function saveFixtureResultOffline(uuid, fixtureId, scoreA, scoreB, playerId = null, pointsScored = null, extra = {}) {
   const db = await getDatabase();
   const tx = db.transaction(['sync_queue', 'fixtures'], 'readwrite');
 
   const queueStore = tx.objectStore('sync_queue');
   const fixStore = tx.objectStore('fixtures');
+  const targetStatus = extra?.status || 'completed';
 
   // 1. Add to sync queue
   queueStore.put({
@@ -180,6 +190,10 @@ export async function saveFixtureResultOffline(uuid, fixtureId, scoreA, scoreB, 
     fixture_id: Number(fixtureId),
     score_a: Number(scoreA),
     score_b: Number(scoreB),
+    score_details: extra?.score_details || null,
+    winner_id: extra?.winner_id || null,
+    status_target: targetStatus,
+    is_correction: Boolean(extra?.is_correction),
     player_id: playerId ? Number(playerId) : null,
     points_scored: pointsScored ? Number(pointsScored) : null,
     status: 'pending_sync',
@@ -195,7 +209,9 @@ export async function saveFixtureResultOffline(uuid, fixtureId, scoreA, scoreB, 
         ...fixReq.result,
         score_a: Number(scoreA),
         score_b: Number(scoreB),
-        status: 'completed',
+        score_details: extra?.score_details !== undefined ? extra.score_details : fixReq.result.score_details,
+        winner_id: extra?.winner_id !== undefined ? extra.winner_id : fixReq.result.winner_id,
+        status: targetStatus,
         submitted_at: new Date().toISOString()
       };
       fixStore.put(updated);
@@ -264,7 +280,7 @@ export async function updateQueueStatus(id, status, conflictReason = null) {
 }
 
 // Overwrite local fixture score (manual conflict resolution)
-export async function overwriteLocalFixtureScore(fixtureId, scoreA, scoreB) {
+export async function overwriteLocalFixtureScore(fixtureId, scoreA, scoreB, extra = {}) {
   const db = await getDatabase();
   const tx = db.transaction('fixtures', 'readwrite');
   const store = tx.objectStore('fixtures');
@@ -276,7 +292,9 @@ export async function overwriteLocalFixtureScore(fixtureId, scoreA, scoreB) {
         ...req.result,
         score_a: Number(scoreA),
         score_b: Number(scoreB),
-        status: 'completed'
+        score_details: extra?.score_details !== undefined ? extra.score_details : req.result.score_details,
+        winner_id: extra?.winner_id !== undefined ? extra.winner_id : req.result.winner_id,
+        status: extra?.status || 'completed'
       };
       store.put(updated);
     }

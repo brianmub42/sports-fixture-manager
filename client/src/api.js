@@ -2,6 +2,19 @@ import axios from 'axios';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
+export function getResolvedOrgSlug() {
+  if (typeof window !== 'undefined') {
+    const tvMatch = window.location.pathname.match(/^\/(?:watch|events)\/([^/]+)\/display\/?$/);
+    if (tvMatch && tvMatch[1] && tvMatch[1] !== 'display') {
+      return decodeURIComponent(tvMatch[1]);
+    }
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem('organization_slug') || '';
+    }
+  }
+  return '';
+}
+
 export const api = axios.create({
   baseURL: API_URL,
   headers: { 'Content-Type': 'application/json' }
@@ -10,22 +23,22 @@ export const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
-  
-  const orgSlug = localStorage.getItem('organization_slug');
+
+  const orgSlug = getResolvedOrgSlug();
   if (orgSlug) config.headers['X-Organization-Slug'] = orgSlug;
-  
+
   // Inject x-bypass-billing header if bypass flag is active
   if (typeof window !== 'undefined') {
     const searchParams = new URLSearchParams(window.location.search);
     if (searchParams.get('bypassBilling') === 'true') {
       sessionStorage.setItem('bypass_billing', 'true');
     }
-    
+
     if (sessionStorage.getItem('bypass_billing') === 'true') {
       config.headers['X-Bypass-Billing'] = 'true';
     }
   }
-  
+
   return config;
 });
 
@@ -58,6 +71,7 @@ export const fixturesApi = {
 export const scoresApi = {
   update: (id, data) => api.patch(`/scores/${id}`, data),
   updateLiveScore: (id, data) => api.patch(`/scores/${id}`, { ...data, is_live: true }),
+  correct: (id, data) => api.post(`/scores/${id}/correct`, data),
   updateStatus: (id, status) => api.patch(`/scores/${id}/status`, { status }),
   getLogs: () => api.get('/scores/logs'),
 };
@@ -107,11 +121,12 @@ export const uploadApi = {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
   },
-  uploadFeedMedia: (file) => {
+  uploadFeedMedia: (file, config = {}) => {
     const formData = new FormData();
     formData.append('media', file);
     return api.post('/upload/feed-media', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' }
+      headers: { 'Content-Type': 'multipart/form-data' },
+      ...config
     });
   },
 };
@@ -141,6 +156,7 @@ export const analyticsApi = {
 export const athleticsApi = {
   getSports: () => api.get('/athletics/sports'),
   getEvents: () => api.get('/athletics/events'),
+  getIndividualMedals: (params) => api.get('/athletics/individual-medals', { params }),
   createEvent: (data) => api.post('/athletics/events', data),
   updateEvent: (id, data) => api.put(`/athletics/events/${id}`, data),
   deleteEvent: (id) => api.delete(`/athletics/events/${id}`),
@@ -167,6 +183,7 @@ export const venuesApi = {
 export const sportsApi = {
   getAll: () => api.get('/sports'),
   create: (data) => api.post('/sports', data),
+  update: (id, data) => api.put(`/sports/${id}`, data),
   delete: (id) => api.delete(`/sports/${id}`),
 };
 
@@ -242,4 +259,14 @@ export const mediaApi = {
   createFeedPost: (data) => api.post('/media/feed', data),
   deleteFeedPost: (id) => api.delete(`/media/feed/${id}`),
 };
+
+export const reportsApi = {
+  getTemplates: () => api.get('/reports/templates'),
+  getTemplateById: (id) => api.get(`/reports/templates/${id}`),
+  createTemplate: (data) => api.post('/reports/templates', data),
+  updateTemplate: (id, data) => api.put(`/reports/templates/${id}`, data),
+  deleteTemplate: (id) => api.delete(`/reports/templates/${id}`),
+  previewReport: (data) => api.post('/reports/preview', data),
+};
+
 

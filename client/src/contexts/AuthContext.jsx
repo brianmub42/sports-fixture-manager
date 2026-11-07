@@ -1,20 +1,58 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { authApi } from '../api.js';
+import { useOrganization } from './OrganizationContext.jsx';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
+  const queryClient = useQueryClient();
+  const { currentOrgSlug, setActiveOrgSlug } = useOrganization();
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(() => localStorage.getItem('token') || '');
   const [isLoading, setIsLoading] = useState(!!localStorage.getItem('token'));
+  const skipNextMeFetchRef = useRef(false);
+
+  const resetTenantQueries = () => {
+    queryClient.removeQueries({
+      predicate: (q) => q.queryKey[0] !== 'organizations'
+    });
+    queryClient.invalidateQueries({ queryKey: ['organizations'] });
+    queryClient.invalidateQueries({ queryKey: ['my-tournaments'] });
+  };
 
   useEffect(() => {
     if (token) {
       localStorage.setItem('token', token);
-      // Fetch user profile
+      if (skipNextMeFetchRef.current) {
+        skipNextMeFetchRef.current = false;
+        setIsLoading(false);
+        return;
+      }
+
+      // Fetch user profile and ensure active workspace matches the user's workspace
       authApi.me()
         .then(res => {
-          setUser(res.data.user);
+          const resolvedUser = res.data.user;
+          const resolvedOrg = res.data.organization || null;
+          const resolvedSlug = resolvedOrg?.slug || resolvedUser?.organization_slug || '';
+
+          if (res.data.token && res.data.token !== token) {
+            skipNextMeFetchRef.current = true;
+            localStorage.setItem('token', res.data.token);
+            setToken(res.data.token);
+          }
+
+          if (
+            resolvedSlug &&
+            resolvedUser?.role !== 'superadmin' &&
+            (!currentOrgSlug || (currentOrgSlug === 'demo-tournament' && resolvedSlug !== 'demo-tournament'))
+          ) {
+            setActiveOrgSlug(resolvedSlug, resolvedOrg);
+            resetTenantQueries();
+          }
+
+          setUser(resolvedUser);
           setIsLoading(false);
         })
         .catch(() => {
@@ -31,23 +69,44 @@ export function AuthProvider({ children }) {
     }
   }, [token]);
 
-  const login = async (email, password) => {
-    const res = await authApi.login({ email, password });
-    setToken(res.data.token);
-    setUser(res.data.user);
-    if (res.data.organization?.slug) {
-      localStorage.setItem('organization_slug', res.data.organization.slug);
+  const login = async (identifier, password) => {
+    const cleanIdentifier = String(identifier || '').trim();
+    const res = await authApi.login({
+      email: cleanIdentifier,
+      username: cleanIdentifier,
+      password
+    });
+
+    const targetOrg = res.data.organization || null;
+    const targetSlug = targetOrg?.slug || res.data.user?.organization_slug || '';
+
+    // Synchronously update token and workspace slug BEFORE triggering state renders / queries
+    localStorage.setItem('token', res.data.token);
+    if (targetSlug) {
+      setActiveOrgSlug(targetSlug, targetOrg);
     }
+    resetTenantQueries();
+
+    skipNextMeFetchRef.current = true;
+    setUser(res.data.user);
+    setToken(res.data.token);
     return res.data;
   };
 
   const register = async (name, email, password) => {
     const res = await authApi.register({ name, email, password });
-    setToken(res.data.token);
-    setUser(res.data.user);
-    if (res.data.organization?.slug) {
-      localStorage.setItem('organization_slug', res.data.organization.slug);
+    const targetOrg = res.data.organization || null;
+    const targetSlug = targetOrg?.slug || res.data.user?.organization_slug || '';
+
+    localStorage.setItem('token', res.data.token);
+    if (targetSlug) {
+      setActiveOrgSlug(targetSlug, targetOrg);
     }
+    resetTenantQueries();
+
+    skipNextMeFetchRef.current = true;
+    setUser(res.data.user);
+    setToken(res.data.token);
     return res.data;
   };
 
@@ -55,19 +114,22 @@ export function AuthProvider({ children }) {
     setToken('');
     setUser(null);
     localStorage.removeItem('token');
+    resetTenantQueries();
   };
 
-  const updateSession = (newToken, newUser, newOrgSlug) => {
+  const updateSession = (newToken, newUser, newOrgSlug, newOrgDetails = null) => {
+    if (newOrgSlug) {
+      setActiveOrgSlug(newOrgSlug, newOrgDetails);
+    }
     if (newToken) {
-      setToken(newToken);
+      skipNextMeFetchRef.current = Boolean(newUser);
       localStorage.setItem('token', newToken);
+      setToken(newToken);
     }
     if (newUser) {
       setUser(newUser);
     }
-    if (newOrgSlug) {
-      localStorage.setItem('organization_slug', newOrgSlug);
-    }
+    resetTenantQueries();
   };
 
   const isSuperadmin = user?.role === 'superadmin';

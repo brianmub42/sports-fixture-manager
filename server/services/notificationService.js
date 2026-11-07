@@ -240,7 +240,7 @@ export async function dispatchNotificationToFollowers({ orgId, followedType = 't
 }
 
 // 1. Notify Score Update for Ball Games / Points-Based Sports
-export async function notifyScoreUpdate({ orgId, orgSlug, fixture, oldScoreA, oldScoreB, newScoreA, newScoreB, status }) {
+export async function notifyScoreUpdate({ orgId, orgSlug, fixture, oldScoreA, oldScoreB, newScoreA, newScoreB, scoreSummary, status }) {
   if (!fixture) return;
 
   const teamAId = fixture.team_a_id;
@@ -251,6 +251,7 @@ export async function notifyScoreUpdate({ orgId, orgSlug, fixture, oldScoreA, ol
   const scoreAChanged = oldScoreA !== newScoreA;
   const scoreBChanged = oldScoreB !== newScoreB;
   const isFinal = status === 'completed' || status === 'draw';
+  const detailSuffix = scoreSummary && scoreSummary !== `${newScoreA} - ${newScoreB}` ? ` (${scoreSummary})` : '';
 
   const watchUrl = `/watch/${orgSlug || 'tournament'}`;
 
@@ -261,13 +262,13 @@ export async function notifyScoreUpdate({ orgId, orgSlug, fixture, oldScoreA, ol
 
     if (isFinal) {
       title = `${teamAName} Match Final`;
-      body = `${teamAName} vs ${teamBName} final: ${newScoreA} - ${newScoreB}.`;
+      body = `${teamAName} vs ${teamBName} final: ${newScoreA} - ${newScoreB}${detailSuffix}.`;
     } else if (newScoreA > newScoreB) {
-      body = `${teamAName} just scored! Now leading with ${newScoreA} - ${newScoreB}.`;
+      body = `${teamAName} just scored! Now leading with ${newScoreA} - ${newScoreB}${detailSuffix}.`;
     } else if (newScoreA === newScoreB) {
-      body = `${teamAName} just scored! Level at ${newScoreA} - ${newScoreB}.`;
+      body = `${teamAName} just scored! Level at ${newScoreA} - ${newScoreB}${detailSuffix}.`;
     } else {
-      body = `${teamAName} scored! Score is now ${newScoreA} - ${newScoreB} vs ${teamBName}.`;
+      body = `${teamAName} scored! Score is now ${newScoreA} - ${newScoreB} vs ${teamBName}${detailSuffix}.`;
     }
 
     dispatchNotificationToFollowers({
@@ -287,13 +288,13 @@ export async function notifyScoreUpdate({ orgId, orgSlug, fixture, oldScoreA, ol
 
     if (isFinal) {
       title = `${teamBName} Match Final`;
-      body = `${teamBName} vs ${teamAName} final: ${newScoreB} - ${newScoreA}.`;
+      body = `${teamBName} vs ${teamAName} final: ${newScoreB} - ${newScoreA}${detailSuffix}.`;
     } else if (newScoreB > newScoreA) {
-      body = `${teamBName} just scored! Now leading with ${newScoreB} - ${newScoreA}.`;
+      body = `${teamBName} just scored! Now leading with ${newScoreB} - ${newScoreA}${detailSuffix}.`;
     } else if (newScoreB === newScoreA) {
-      body = `${teamBName} just scored! Level at ${newScoreB} - ${newScoreA}.`;
+      body = `${teamBName} just scored! Level at ${newScoreB} - ${newScoreA}${detailSuffix}.`;
     } else {
-      body = `${teamBName} scored! Score is now ${newScoreB} - ${newScoreA} vs ${teamAName}.`;
+      body = `${teamBName} scored! Score is now ${newScoreB} - ${newScoreA} vs ${teamAName}${detailSuffix}.`;
     }
 
     dispatchNotificationToFollowers({

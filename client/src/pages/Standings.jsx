@@ -5,8 +5,14 @@ import TeamPill from '../components/TeamPill.jsx';
 import { Download, Trophy, ChevronDown, ChevronUp, BookOpen, Medal, Star, Filter } from 'lucide-react';
 import { exportStandingsToPDF } from '../utils/pdfExport.js';
 import ScoringFormatsModal from '../components/ScoringFormatsModal.jsx';
+import {
+  detectSportScoringSystem,
+  detectFixtureScoringSystem,
+  getFixtureScoringRules,
+  formatMatchScoreInline
+} from '../utils/sportScoringUtils.js';
 
-function TeamResultsBreakdown({ teamCode, teamName, sportName }) {
+function TeamResultsBreakdown({ teamCode, teamName, sportName, sportObj }) {
   const { data: fixtures, isLoading } = useTeamSchedule(teamCode);
 
   if (isLoading) {
@@ -18,8 +24,8 @@ function TeamResultsBreakdown({ teamCode, teamName, sportName }) {
   }
 
   // Filter completed and draw fixtures for this specific sport
-  const filtered = Array.isArray(fixtures) ? fixtures.filter(f => 
-    f?.sport_name === sportName && 
+  const filtered = Array.isArray(fixtures) ? fixtures.filter(f =>
+    f?.sport_name === sportName &&
     (f?.status === 'completed' || f?.status === 'draw')
   ) : [];
 
@@ -41,7 +47,7 @@ function TeamResultsBreakdown({ teamCode, teamName, sportName }) {
             <thead>
               <tr className="border-b border-gray-250 dark:border-gray-800 text-[10px] text-gray-450 uppercase tracking-wider">
                 <th className="py-1.5 px-2 text-left font-medium">Round</th>
-                <th className="py-1.5 px-2 text-left font-medium">Matchup</th>
+                <th className="py-1.5 px-2 text-left font-medium">Matchup & Score</th>
                 <th className="py-1.5 px-2 text-center font-medium">Result</th>
                 <th className="py-1.5 px-2 text-left font-medium">Venue</th>
                 <th className="py-1.5 px-2 text-right font-medium">Points</th>
@@ -50,33 +56,60 @@ function TeamResultsBreakdown({ teamCode, teamName, sportName }) {
             <tbody className="divide-y divide-gray-150/30 dark:divide-gray-800/40">
               {filtered?.filter(Boolean).map((f) => {
                 const isTeamA = f.team_a_code === teamCode;
-                const ownScore = isTeamA ? f.score_a : f.score_b;
-                const opponentScore = isTeamA ? f.score_b : f.score_a;
+                const ownTeamId = isTeamA ? f.team_a_id : f.team_b_id;
                 const opponentName = isTeamA ? f.team_b_name : f.team_a_name;
                 const opponentCode = isTeamA ? f.team_b_code : f.team_a_code;
+                const sys = detectFixtureScoringSystem(f, sportObj);
+                const rules = getFixtureScoringRules(f, sportObj);
+                const rType = f.score_details?.result_type || 'normal';
 
-                let outcome = 'Draw';
+                const winPts = Number(sportObj?.win_points ?? rules.win_points ?? 3);
+                const drawPts = Number(sportObj?.draw_points ?? rules.tie_points ?? rules.draw_points ?? 1);
+                const nrPts = Number(rules.no_result_points ?? drawPts);
+                const lossPts = Number(rules.loss_points ?? 0);
+
+                let outcome = sys === 'cricket_runs' ? 'Tied' : 'Draw';
                 let outcomeClass = 'bg-gray-100 text-gray-750 dark:bg-gray-800 dark:text-gray-305';
-                let ptsText = '+1';
+                let ptsEarned = drawPts;
 
-                if (f.status === 'completed') {
-                  const won = isTeamA ? f.score_a > f.score_b : f.score_b > f.score_a;
-                  if (won) {
+                if (rType === 'no_result' || rType === 'abandoned') {
+                  outcome = 'No Result';
+                  ptsEarned = nrPts;
+                } else {
+                  let won = null;
+                  if (rType === 'super_over_a' || rType === 'walkover_a' || rType === 'retired_b') {
+                    won = isTeamA;
+                  } else if (rType === 'super_over_b' || rType === 'walkover_b' || rType === 'retired_a') {
+                    won = !isTeamA;
+                  } else if (f.winner_id && ownTeamId) {
+                    won = Number(f.winner_id) === Number(ownTeamId);
+                  } else if (f.status === 'completed' && f.score_a !== f.score_b) {
+                    won = isTeamA ? f.score_a > f.score_b : f.score_b > f.score_a;
+                  }
+
+                  if (won === true) {
                     outcome = 'Win';
                     outcomeClass = 'bg-green-50 text-green-700 border border-green-200 dark:bg-green-950/30 dark:text-green-400';
-                    ptsText = '+3';
-                  } else {
+                    ptsEarned = winPts;
+                  } else if (won === false) {
                     outcome = 'Loss';
                     outcomeClass = 'bg-red-50 text-red-750 border border-red-200 dark:bg-red-950/20 dark:text-red-450';
-                    ptsText = '+0';
+                    ptsEarned = lossPts;
                   }
                 }
+
+                const formattedScore = formatMatchScoreInline(f, sportObj);
 
                 return (
                   <tr key={f?.id || f?.round || Math.random()} className="hover:bg-white/40 dark:hover:bg-gray-800/10">
                     <td className="py-2 px-2 font-medium text-gray-500">{f.round}</td>
                     <td className="py-2 px-2">
-                      <span className="font-semibold text-gray-900 dark:text-gray-100">{ownScore} - {opponentScore}</span> vs <span className="font-medium text-gray-655 dark:text-gray-300">{opponentName} ({opponentCode})</span>
+                      <span className="font-semibold text-gray-900 dark:text-gray-100 font-mono">
+                        {f.team_a_code} vs {f.team_b_code}: {formattedScore}
+                      </span>
+                      <span className="block text-[10px] text-gray-500 dark:text-gray-400">
+                        vs {opponentName} ({opponentCode})
+                      </span>
                     </td>
                     <td className="py-2 px-2 text-center">
                       <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${outcomeClass}`}>
@@ -84,7 +117,7 @@ function TeamResultsBreakdown({ teamCode, teamName, sportName }) {
                       </span>
                     </td>
                     <td className="py-2 px-2 text-gray-500">{f.venue_name || f.venue}</td>
-                    <td className="py-2 px-2 text-right font-bold text-purple-600 dark:text-purple-400">{ptsText} pts</td>
+                    <td className="py-2 px-2 text-right font-bold text-purple-600 dark:text-purple-400">+{ptsEarned} pts</td>
                   </tr>
                 );
               })}
@@ -169,11 +202,10 @@ function PlacementMedalTable({ standings, eventsList, eventId, onEventChange }) 
     <button
       onClick={() => setSortCol(col)}
       title={title}
-      className={`flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded transition-colors ${
-        sortCol === col
+      className={`flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded transition-colors ${sortCol === col
           ? 'bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300'
           : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
-      }`}
+        }`}
     >
       {label}
     </button>
@@ -211,12 +243,13 @@ function PlacementMedalTable({ standings, eventsList, eventId, onEventChange }) 
       </div>
 
       {/* Medal table header */}
-      <div className="grid grid-cols-10 gap-2 text-[10px] text-gray-400 font-medium uppercase tracking-wider px-3 py-2 border-b border-gray-200 dark:border-gray-800">
+      <div className="grid grid-cols-11 gap-2 text-[10px] text-gray-400 font-medium uppercase tracking-wider px-3 py-2 border-b border-gray-200 dark:border-gray-800">
         <span className="col-span-4 text-left">Team / House</span>
         <span className="col-span-1 text-center" title="Events entered">Evts</span>
         <span className="col-span-1 text-center" title="Gold Medals (1st Place)">🥇 Gold</span>
         <span className="col-span-1 text-center" title="Silver Medals (2nd Place)">🥈 Silver</span>
         <span className="col-span-1 text-center" title="Bronze Medals (3rd Place)">🥉 Bronze</span>
+        <span className="col-span-1 text-center font-bold text-amber-600 dark:text-amber-400" title="Total Medals (Gold + Silver + Bronze)">Medals</span>
         <span className="col-span-1 text-center font-bold text-gray-600 dark:text-gray-300">PTS</span>
         <span className="col-span-1 text-center font-bold text-gray-700 dark:text-gray-200">Rank</span>
       </div>
@@ -233,17 +266,21 @@ function PlacementMedalTable({ standings, eventsList, eventId, onEventChange }) 
           const isExpanded = expandedTeam === team.code && eventId === 'all';
           const medalHighlight =
             rank === 1 ? 'border-r-4 border-yellow-400 bg-yellow-50/30 dark:bg-yellow-950/10' :
-            rank === 2 ? 'border-r-4 border-gray-400 bg-gray-50/50 dark:bg-gray-900/20' :
-            rank === 3 ? 'border-r-4 border-amber-500 bg-amber-50/20 dark:bg-amber-950/10' :
-            'border-r-4 border-transparent';
+              rank === 2 ? 'border-r-4 border-gray-400 bg-gray-50/50 dark:bg-gray-900/20' :
+                rank === 3 ? 'border-r-4 border-amber-500 bg-amber-50/20 dark:bg-amber-950/10' :
+                  'border-r-4 border-transparent';
+
+          const gCount = team.gold ?? 0;
+          const sCount = team.silver ?? 0;
+          const bCount = team.bronze ?? 0;
+          const totalMedals = team.medals ?? (gCount + sCount + bCount);
 
           return (
             <div key={team.code}>
               <div
                 onClick={() => eventId === 'all' && setExpandedTeam(isExpanded ? null : team.code)}
-                className={`grid grid-cols-10 gap-2 items-center py-3 px-3 rounded-lg transition-all ${
-                  eventId === 'all' ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/40' : ''
-                } ${medalHighlight} ${isExpanded ? 'rounded-b-none' : ''}`}
+                className={`grid grid-cols-11 gap-2 items-center py-3 px-3 rounded-lg transition-all ${eventId === 'all' ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/40' : ''
+                  } ${medalHighlight} ${isExpanded ? 'rounded-b-none' : ''}`}
               >
                 <span className="col-span-4 flex items-center gap-2 min-w-0">
                   <TeamPill code={team.code} name={team.name} logoUrl={team.logo_url} />
@@ -253,24 +290,21 @@ function PlacementMedalTable({ standings, eventsList, eventId, onEventChange }) 
                       : <ChevronDown size={13} className="text-purple-400 shrink-0" />
                   )}
                 </span>
-                <span className="col-span-1 text-center text-sm text-gray-500 dark:text-gray-400">{team.played}</span>
-                <span className={`col-span-1 text-center text-sm font-semibold ${
-                  team.gold > 0 ? 'text-yellow-600 dark:text-yellow-400 font-bold' : 'text-gray-300 dark:text-gray-700'
-                }`}>{team.gold ?? 0}</span>
-                <span className={`col-span-1 text-center text-sm font-semibold ${
-                  team.silver > 0 ? 'text-gray-500 dark:text-gray-300 font-bold' : 'text-gray-300 dark:text-gray-700'
-                }`}>{team.silver ?? 0}</span>
-                <span className={`col-span-1 text-center text-sm font-semibold ${
-                  team.bronze > 0 ? 'text-amber-600 dark:text-amber-500 font-bold' : 'text-gray-300 dark:text-gray-700'
-                }`}>{team.bronze ?? 0}</span>
+                <span className="col-span-1 text-center text-sm text-gray-500 dark:text-gray-400">{team.events_entered ?? team.played ?? 0}</span>
+                <span className={`col-span-1 text-center text-sm font-semibold ${gCount > 0 ? 'text-yellow-600 dark:text-yellow-400 font-bold' : 'text-gray-300 dark:text-gray-700'
+                  }`}>{gCount}</span>
+                <span className={`col-span-1 text-center text-sm font-semibold ${sCount > 0 ? 'text-gray-500 dark:text-gray-300 font-bold' : 'text-gray-300 dark:text-gray-700'
+                  }`}>{sCount}</span>
+                <span className={`col-span-1 text-center text-sm font-semibold ${bCount > 0 ? 'text-amber-600 dark:text-amber-500 font-bold' : 'text-gray-300 dark:text-gray-700'
+                  }`}>{bCount}</span>
+                <span className="col-span-1 text-center text-sm font-bold text-amber-700 dark:text-amber-300 font-mono">{totalMedals}</span>
                 <span className="col-span-1 text-center text-sm font-bold text-purple-700 dark:text-purple-400 font-mono">{team.points}</span>
                 <span className="col-span-1 text-center">
-                  <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold ${
-                    rank === 1 ? 'bg-yellow-400 text-yellow-900 shadow-xs' :
-                    rank === 2 ? 'bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-100' :
-                    rank === 3 ? 'bg-amber-500 text-white' :
-                    'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
-                  }`}>{rank}</span>
+                  <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold ${rank === 1 ? 'bg-yellow-400 text-yellow-900 shadow-xs' :
+                      rank === 2 ? 'bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-100' :
+                        rank === 3 ? 'bg-amber-500 text-white' :
+                          'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
+                    }`}>{rank}</span>
                 </span>
               </div>
 
@@ -292,12 +326,11 @@ function PlacementMedalTable({ standings, eventsList, eventId, onEventChange }) 
                             )}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                              eb.placement === 1 ? 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-400' :
-                              eb.placement === 2 ? 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300' :
-                              eb.placement === 3 ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400' :
-                              'bg-gray-50 text-gray-500 dark:bg-gray-900 dark:text-gray-500'
-                            }`}>
+                            <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${eb.placement === 1 ? 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-400' :
+                                eb.placement === 2 ? 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300' :
+                                  eb.placement === 3 ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400' :
+                                    'bg-gray-50 text-gray-500 dark:bg-gray-900 dark:text-gray-500'
+                              }`}>
                               {eb.placement === 1 ? '🥇 1st' : eb.placement === 2 ? '🥈 2nd' : eb.placement === 3 ? '🥉 3rd' : `${eb.placement}th`}
                             </span>
                             <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400">+{eb.points} pts</span>
@@ -353,10 +386,10 @@ export default function Standings({
     return s?.name === sport || s?.id === sport;
   }) || null;
   const isPlacement = selectedSportObj?.scoring_type === 'placement' ||
-                      selectedSportObj?.scoring_system === 'placement' ||
-                      ['swimming', 'aquatics', 'athletics', 'track', 'field', 'cross country', 'gala', 'diving', 'rowing', 'cycling'].some(k => 
-                        selectedSportObj?.name?.toLowerCase().includes(k) || sport?.toLowerCase().includes(k)
-                      );
+    selectedSportObj?.scoring_system === 'placement' ||
+    ['swimming', 'aquatics', 'athletics', 'track', 'field', 'cross country', 'gala', 'diving', 'rowing', 'cycling'].some(k =>
+      selectedSportObj?.name?.toLowerCase().includes(k) || sport?.toLowerCase().includes(k)
+    );
 
   useEffect(() => {
     if (sports.length > 0 && !sport) {
@@ -405,9 +438,9 @@ export default function Standings({
               : 'Current rankings and points'}
           </p>
         </div>
-        
-        <button 
-          onClick={() => exportStandingsToPDF(standings, settings, sport)}
+
+        <button
+          onClick={() => exportStandingsToPDF(standings, settings, sport, selectedSportObj)}
           disabled={!standings?.length}
           className="k-btn bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 flex items-center gap-2"
         >
@@ -421,11 +454,10 @@ export default function Standings({
           <button
             key={s}
             onClick={() => handleSportChange(s)}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              sport === s
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${sport === s
                 ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
                 : 'border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800'
-            }`}
+              }`}
           >
             {s}
           </button>
@@ -512,7 +544,7 @@ export default function Standings({
                   <span>Scoring Rules</span>
                 </button>
               </div>
-              
+
               {eventsList && eventsList.length > 0 && (
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-gray-400 font-medium">Filter by Event:</span>
@@ -535,13 +567,23 @@ export default function Standings({
             <div className="overflow-x-auto">
               <div className="min-w-[650px]">
                 {(() => {
-                  const scoringSystem = selectedSportObj?.scoring_system || 'standard_points';
+                  const scoringSystem = detectSportScoringSystem(sport, selectedSportObj);
 
                   return (
                     <>
                       {/* Dynamic Table Header */}
                       <div className="grid grid-cols-11 gap-2 text-xs text-gray-400 font-medium mb-2 px-2 text-center pb-2 border-b border-gray-150/60 dark:border-gray-800">
-                        {scoringSystem === 'sets_games' ? (
+                        {scoringSystem === 'placement' ? (
+                          <>
+                            <span className="text-left col-span-3">Team / House</span>
+                            <span title="Events Contested">Evts</span>
+                            <span title="Gold Medals (1st Place)">🥇 Gold</span>
+                            <span title="Silver Medals (2nd Place)">🥈 Silver</span>
+                            <span title="Bronze Medals (3rd Place)">🥉 Bronze</span>
+                            <span title="Total Medals">Medals</span>
+                            <span title="4th+ Place Points">4th+</span>
+                          </>
+                        ) : scoringSystem === 'sets_games' ? (
                           <>
                             <span className="text-left col-span-3">Team</span>
                             <span title="Matches Played">P</span>
@@ -590,17 +632,35 @@ export default function Standings({
                       <div className="space-y-1">
                         {standings?.map((team, i) => (
                           <div key={team.code} className="flex flex-col">
-                            <div 
+                            <div
                               onClick={() => {
                                 if (eventId === 'all') {
                                   setExpandedTeam(expandedTeam === team.code ? null : team.code);
                                 }
                               }}
-                              className={`grid grid-cols-11 gap-2 items-center py-2.5 px-2 border-b border-gray-150/40 dark:border-gray-800/40 hover:bg-gray-50 dark:hover:bg-gray-800/30 rounded text-center transition-all ${
-                                eventId === 'all' ? 'cursor-pointer select-none' : ''
-                              } ${expandedTeam === team.code && eventId === 'all' ? 'bg-purple-50/20 dark:bg-purple-950/10 border-l-2 border-purple-500' : ''}`}
+                              className={`grid grid-cols-11 gap-2 items-center py-2.5 px-2 border-b border-gray-150/40 dark:border-gray-800/40 hover:bg-gray-50 dark:hover:bg-gray-800/30 rounded text-center transition-all ${eventId === 'all' ? 'cursor-pointer select-none' : ''
+                                } ${expandedTeam === team.code && eventId === 'all' ? 'bg-purple-50/20 dark:bg-purple-950/10 border-l-2 border-purple-500' : ''}`}
                             >
-                              {scoringSystem === 'sets_games' ? (
+                              {scoringSystem === 'placement' ? (
+                                <>
+                                  <span className="text-left col-span-3 truncate flex items-center gap-1">
+                                    <TeamPill code={team.code} name={team.name} logoUrl={team.logo_url} />
+                                    {eventId === 'all' && (
+                                      expandedTeam === team.code ? (
+                                        <ChevronUp size={14} className="text-purple-400 shrink-0" />
+                                      ) : (
+                                        <ChevronDown size={14} className="text-purple-400 shrink-0" />
+                                      )
+                                    )}
+                                  </span>
+                                  <span className="text-sm text-gray-600 dark:text-gray-300 font-medium">{team.events_entered ?? team.played ?? 0}</span>
+                                  <span className="text-sm font-bold text-amber-600 dark:text-amber-400">{team.gold ?? 0}</span>
+                                  <span className="text-sm font-semibold text-slate-500 dark:text-slate-300">{team.silver ?? 0}</span>
+                                  <span className="text-sm font-semibold text-amber-700 dark:text-amber-600">{team.bronze ?? 0}</span>
+                                  <span className="text-sm font-bold text-slate-800 dark:text-slate-100">{Number(team.medals ?? ((Number(team.gold) || 0) + (Number(team.silver) || 0) + (Number(team.bronze) || 0)))}</span>
+                                  <span className="text-sm text-gray-500 dark:text-gray-400">{team.fourth_plus ?? team.other_points ?? 0}</span>
+                                </>
+                              ) : scoringSystem === 'sets_games' ? (
                                 <>
                                   <span className="text-left col-span-3 truncate flex items-center gap-1">
                                     <TeamPill code={team.code} name={team.name} logoUrl={team.logo_url} />
@@ -681,12 +741,11 @@ export default function Standings({
 
                               {/* Rank & Trend on Far Right */}
                               <span className="flex items-center justify-center gap-1.5 font-semibold text-center">
-                                <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
-                                  i === 0 ? 'bg-yellow-400 text-yellow-900 shadow-xs' :
-                                  i === 1 ? 'bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-100' :
-                                  i === 2 ? 'bg-amber-500 text-white' :
-                                  'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
-                                }`}>
+                                <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${i === 0 ? 'bg-yellow-400 text-yellow-900 shadow-xs' :
+                                    i === 1 ? 'bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-100' :
+                                      i === 2 ? 'bg-amber-500 text-white' :
+                                        'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
+                                  }`}>
                                   {i + 1}
                                 </span>
                                 {team.trend === 'up' && (
@@ -701,21 +760,21 @@ export default function Standings({
                               </span>
                             </div>
 
-                      {/* Dropdown breakdown */}
-                      {eventId === 'all' && expandedTeam === team.code && (
-                        <TeamResultsBreakdown teamCode={team.code} teamName={team.name} sportName={sport} />
-                      )}
-                    </div>
-                  ))}
-                  {(!Array.isArray(standings) || standings.length === 0) && (
-                    <div className="text-center py-8 text-gray-400 dark:text-gray-500 text-sm italic">
-                      No standings recorded yet for {sport}.
-                    </div>
-                  )}
-                </div>
-              </>
-            );
-          })()}
+                            {/* Dropdown breakdown */}
+                            {eventId === 'all' && expandedTeam === team.code && (
+                              <TeamResultsBreakdown teamCode={team.code} teamName={team.name} sportName={sport} sportObj={selectedSportObj} />
+                            )}
+                          </div>
+                        ))}
+                        {(!Array.isArray(standings) || standings.length === 0) && (
+                          <div className="text-center py-8 text-gray-400 dark:text-gray-500 text-sm italic">
+                            No standings recorded yet for {sport}.
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>

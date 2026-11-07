@@ -61,8 +61,10 @@ export const authService = {
   },
 
   async login(credentials: { email: string; password_hash?: string; password?: string }): Promise<any> {
+    const cleanIdentifier = (credentials.email || '').trim();
     const response = await api.post('/auth/login', {
-      email: credentials.email,
+      email: cleanIdentifier,
+      username: cleanIdentifier,
       password: credentials.password || credentials.password_hash,
     });
     return response.data;

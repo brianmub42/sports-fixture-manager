@@ -333,8 +333,15 @@ router.post('/', async (req, res) => {
     `, [cleanOrgName, slug, cleanEventTitle, cleanEmail, trialDays]);
     const org = orgRes.rows[0];
 
-    // 4. Update user's primary organization_id if unset
-    if (!userRecord.organization_id) {
+    // 4. Update user's primary organization_id if unset or previously pointing to demo-tournament
+    let shouldUpdatePrimaryOrg = !userRecord.organization_id;
+    if (!shouldUpdatePrimaryOrg && org.slug !== 'demo-tournament') {
+      const prevOrgRes = await client.query('SELECT slug FROM organizations WHERE id = $1', [userRecord.organization_id]);
+      if (prevOrgRes.rows[0]?.slug === 'demo-tournament') {
+        shouldUpdatePrimaryOrg = true;
+      }
+    }
+    if (shouldUpdatePrimaryOrg) {
       await client.query('UPDATE users SET organization_id = $1 WHERE id = $2', [org.id, userRecord.id]);
       userRecord.organization_id = org.id;
     }

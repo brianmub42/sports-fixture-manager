@@ -12,6 +12,18 @@ import {
 } from 'lucide-react';
 import { usePushNotifications } from '../hooks/usePushNotifications.js';
 import ThemePillToggle from '../components/ThemePillToggle.jsx';
+import {
+  cleanPlacementEventName,
+  formatPlacementCell,
+  isHeadToHeadMatchFixture,
+  resolveSportScoringMode
+} from '../utils/tournamentReports.js';
+import {
+  detectSportScoringSystem,
+  hasRecordedMatchScore,
+  formatTeamSideScore,
+  formatMatchScoreSubline
+} from '../utils/sportScoringUtils.js';
 
 const Skeleton = ({ className = '' }) => (
   <div className={`animate-pulse bg-slate-200 dark:bg-slate-800 rounded-lg ${className}`} />
@@ -56,7 +68,7 @@ export default function PublicWatchPage() {
   const [selectedEventId, setSelectedEventId] = useState('all');
   const [fixtureFilter, setFixtureFilter] = useState('All');
   const [copied, setCopied] = useState(false);
-  
+
   // Interactive Story Reel Modal State
   const [activeStory, setActiveStory] = useState(null);
   const [storyProgress, setStoryProgress] = useState(0);
@@ -334,10 +346,13 @@ export default function PublicWatchPage() {
   const tickerCards = [...liveItems, ...completedItems.slice(0, 3), ...upcomingItems.slice(0, 3)].slice(0, 8);
 
   const top3 = (standings || []).slice(0, 3);
+  const allSportsPlacement =
+    sportsList.length > 0 && sportsList.every((s) => resolveSportScoringMode(s) === 'placement');
+  const scheduleTabLabel = allSportsPlacement ? 'Events' : 'Matches';
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans pb-24 selection:bg-blue-500 selection:text-white transition-colors duration-200">
-      
+
       {/* 1. COMPACT STICKY HEADER WITH THEME PILL TOGGLE */}
       <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 px-4 py-2.5 transition-colors">
         <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
@@ -412,14 +427,21 @@ export default function PublicWatchPage() {
               {tickerCards.map((f) => {
                 const isLive = f.status === 'live' || f.status === 'in_progress';
                 const isFinal = f.status === 'completed';
+                const isPlacementItem = !isHeadToHeadMatchFixture(f);
+                const cat = f.event_category || f.round || '';
+                const cleanTitle = cleanPlacementEventName(f.event_name || f.team_a_name || 'Event', cat);
+                const podiumWinner = Array.isArray(f.podium_results) && f.podium_results.length > 0
+                  ? formatPlacementCell(f.podium_results, 1, { includePoints: false })
+                  : '';
+
                 return (
                   <div
                     key={f.id}
                     onClick={() => setActiveTab('fixtures')}
-                    className="min-w-[175px] max-w-[200px] shrink-0 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-2.5 shadow-xs transition-all cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                    className="min-w-[175px] max-w-[215px] shrink-0 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-2.5 shadow-xs transition-all cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/80"
                   >
                     <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      <span className="truncate">{f.sport_name || 'Match'}</span>
+                      <span className="truncate">{f.sport_name || 'Event'}{cat ? ` · ${cat}` : ''}</span>
                       {isLive ? (
                         <span className="text-rose-500 dark:text-rose-400 flex items-center gap-1 font-bold">
                           <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-ping" /> LIVE
@@ -430,16 +452,36 @@ export default function PublicWatchPage() {
                         <span className="text-blue-600 dark:text-blue-400">UPCOMING</span>
                       )}
                     </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs font-bold">
-                        <span className="text-slate-800 dark:text-white truncate max-w-[110px]">{f.team_a_name}</span>
-                        <span className="font-mono text-slate-600 dark:text-slate-200">{f.score_a ?? '—'}</span>
+                    {isPlacementItem ? (
+                      <div className="space-y-1">
+                        <div className="text-xs font-bold text-slate-800 dark:text-white truncate">{cleanTitle}</div>
+                        <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400 truncate">
+                          {podiumWinner && podiumWinner !== '—' ? `🥇 ${podiumWinner}` : (f.team_b_name || 'Scheduled')}
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between text-xs font-bold">
-                        <span className="text-slate-800 dark:text-white truncate max-w-[110px]">{f.team_b_name}</span>
-                        <span className="font-mono text-slate-600 dark:text-slate-200">{f.score_b ?? '—'}</span>
-                      </div>
-                    </div>
+                    ) : (() => {
+                      const hasScore = hasRecordedMatchScore(f);
+                      const sideA = formatTeamSideScore(f, 'A');
+                      const sideB = formatTeamSideScore(f, 'B');
+                      const sub = f.score_details?.summary || null;
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-xs font-bold gap-1">
+                            <span className="text-slate-800 dark:text-white truncate max-w-[105px]">{f.team_a_name}</span>
+                            <span className="font-mono text-slate-600 dark:text-slate-200 shrink-0">{hasScore ? sideA.primary : '—'}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-xs font-bold gap-1">
+                            <span className="text-slate-800 dark:text-white truncate max-w-[105px]">{f.team_b_name}</span>
+                            <span className="font-mono text-slate-600 dark:text-slate-200 shrink-0">{hasScore ? sideB.primary : '—'}</span>
+                          </div>
+                          {hasScore && sub && (
+                            <div className="text-[10px] font-mono text-blue-600 dark:text-sky-400 truncate pt-0.5">
+                              {sub}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -455,11 +497,10 @@ export default function PublicWatchPage() {
         <div className="bg-slate-200/80 dark:bg-slate-900/90 border border-slate-300/80 dark:border-slate-800 p-1 rounded-2xl flex gap-1 shadow-sm transition-colors">
           <button
             onClick={() => setActiveTab('feed')}
-            className={`flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-              activeTab === 'feed'
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${activeTab === 'feed'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800/50'
-            }`}
+              }`}
           >
             <Camera size={13} />
             <span>Fan Feed</span>
@@ -468,11 +509,10 @@ export default function PublicWatchPage() {
 
           <button
             onClick={() => setActiveTab('standings')}
-            className={`flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-              activeTab === 'standings'
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${activeTab === 'standings'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800/50'
-            }`}
+              }`}
           >
             <Trophy size={13} />
             <span>Standings</span>
@@ -480,14 +520,13 @@ export default function PublicWatchPage() {
 
           <button
             onClick={() => setActiveTab('fixtures')}
-            className={`flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-              activeTab === 'fixtures'
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${activeTab === 'fixtures'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800/50'
-            }`}
+              }`}
           >
             <Calendar size={13} />
-            <span>Matches</span>
+            <span>{scheduleTabLabel}</span>
           </button>
         </div>
 
@@ -648,11 +687,10 @@ export default function PublicWatchPage() {
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => handleReact(post, 'fire')}
-                          className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                            hasReactedFire
+                          className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${hasReactedFire
                               ? 'bg-amber-500/20 border-amber-500 text-amber-600 dark:text-amber-300 scale-105'
                               : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                          }`}
+                            }`}
                         >
                           <span>🔥</span>
                           <span>{(reactions.fire || 0) + (hasReactedFire ? 1 : 0)}</span>
@@ -660,11 +698,10 @@ export default function PublicWatchPage() {
 
                         <button
                           onClick={() => handleReact(post, 'clap')}
-                          className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                            hasReactedClap
+                          className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${hasReactedClap
                               ? 'bg-blue-500/20 border-blue-500 text-blue-600 dark:text-blue-300 scale-105'
                               : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                          }`}
+                            }`}
                         >
                           <span>👏</span>
                           <span>{(reactions.clap || 0) + (hasReactedClap ? 1 : 0)}</span>
@@ -672,11 +709,10 @@ export default function PublicWatchPage() {
 
                         <button
                           onClick={() => handleReact(post, 'trophy')}
-                          className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                            hasReactedTrophy
+                          className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${hasReactedTrophy
                               ? 'bg-amber-500/20 border-amber-500 text-amber-600 dark:text-amber-300 scale-105'
                               : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                          }`}
+                            }`}
                         >
                           <span>🏆</span>
                           <span>{(reactions.trophy || 0) + (hasReactedTrophy ? 1 : 0)}</span>
@@ -702,8 +738,14 @@ export default function PublicWatchPage() {
         {/* TAB 2: COMPACT STANDINGS (Zero Endless Scroll + Sport Filter) */}
         {/* ============================================================ */}
         {activeTab === 'standings' && (() => {
-          const isPlacement = standingsSport === 'championship' || (standings && standings[0] && (standings[0].gold !== undefined || standings[0].gold_count !== undefined));
-          const currentSportTitle = standingsSport === 'championship' ? 'Aggregate Shield Standings' : `${standingsSport} Standings`;
+          const selectedPublicSport = sportsList.find(s => s.name === standingsSport);
+          const isPlacement = standingsSport === 'championship'
+            ? (allSportsPlacement || (standings && standings.some(t => (t.gold || 0) + (t.silver || 0) + (t.bronze || 0) > 0)))
+            : resolveSportScoringMode(selectedPublicSport || { name: standingsSport }, standings || []) === 'placement';
+          const publicSportSystem = standingsSport === 'championship'
+            ? (isPlacement ? 'placement' : 'standard_points')
+            : (isPlacement ? 'placement' : detectSportScoringSystem(standingsSport, selectedPublicSport));
+          const currentSportTitle = standingsSport === 'championship' ? 'Aggregate Shield Standings' : `${standingsSport} ${isPlacement ? 'Medal Standings' : 'Standings'}`;
 
           return (
             <div className="space-y-3.5">
@@ -711,11 +753,10 @@ export default function PublicWatchPage() {
               <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-1">
                 <button
                   onClick={() => setStandingsSport('championship')}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                    standingsSport === 'championship'
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${standingsSport === 'championship'
                       ? 'bg-amber-500 text-slate-950 font-black shadow-sm'
                       : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                    }`}
                 >
                   <Trophy size={11} className={standingsSport === 'championship' ? 'text-slate-950' : 'text-amber-500'} />
                   <span>Overall Shield</span>
@@ -724,11 +765,10 @@ export default function PublicWatchPage() {
                   <button
                     key={s.id}
                     onClick={() => setStandingsSport(s.name)}
-                    className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                      standingsSport === s.name
+                    className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${standingsSport === s.name
                         ? 'bg-blue-600 text-white shadow-sm'
                         : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
+                      }`}
                   >
                     <span>{s.name}</span>
                   </button>
@@ -809,6 +849,31 @@ export default function PublicWatchPage() {
                               <th className="py-2.5 px-2 text-center">🥇</th>
                               <th className="py-2.5 px-2 text-center">🥈</th>
                               <th className="py-2.5 px-2 text-center">🥉</th>
+                              <th className="py-2.5 px-2 text-center text-amber-600 dark:text-amber-400">Medals</th>
+                            </>
+                          ) : publicSportSystem === 'sets_games' ? (
+                            <>
+                              <th className="py-2.5 px-2 text-center">P</th>
+                              <th className="py-2.5 px-2 text-center">W</th>
+                              <th className="py-2.5 px-2 text-center">L</th>
+                              <th className="py-2.5 px-2 text-center">SW-SL</th>
+                              <th className="py-2.5 px-2 text-center">S+/-</th>
+                            </>
+                          ) : publicSportSystem === 'cricket_runs' ? (
+                            <>
+                              <th className="py-2.5 px-2 text-center">P</th>
+                              <th className="py-2.5 px-2 text-center">W</th>
+                              <th className="py-2.5 px-2 text-center">T</th>
+                              <th className="py-2.5 px-2 text-center">L</th>
+                              <th className="py-2.5 px-2 text-center">NRR</th>
+                            </>
+                          ) : publicSportSystem === 'bonus_points' ? (
+                            <>
+                              <th className="py-2.5 px-2 text-center">P</th>
+                              <th className="py-2.5 px-2 text-center">W</th>
+                              <th className="py-2.5 px-2 text-center">D</th>
+                              <th className="py-2.5 px-2 text-center">L</th>
+                              <th className="py-2.5 px-2 text-center">BP</th>
                             </>
                           ) : (
                             <>
@@ -829,6 +894,8 @@ export default function PublicWatchPage() {
                           const isFollowed = followedEntity && (String(followedEntity.id) === String(teamObj.id || team.id));
                           const pointsVal = team.total ?? team.total_points ?? team.points ?? 0;
                           const gd = team.gd !== undefined ? team.gd : ((team.pf != null && team.pa != null) ? (team.pf - team.pa) : (team.goal_diff ?? 0));
+                          const sDiff = team.sets_diff !== undefined ? team.sets_diff : ((team.sets_won || 0) - (team.sets_lost || 0));
+                          const nrrStr = team.nrr_formatted || (team.net_run_rate !== undefined ? Number(team.net_run_rate).toFixed(3) : (team.nrr !== undefined ? Number(team.nrr).toFixed(3) : '0.000'));
 
                           return (
                             <tr
@@ -850,6 +917,33 @@ export default function PublicWatchPage() {
                                   <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.gold ?? team.gold_count ?? 0}</td>
                                   <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.silver ?? team.silver_count ?? 0}</td>
                                   <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.bronze ?? team.bronze_count ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-black font-mono text-amber-600 dark:text-amber-400">
+                                    {team.medals ?? ((team.gold ?? team.gold_count ?? 0) + (team.silver ?? team.silver_count ?? 0) + (team.bronze ?? team.bronze_count ?? 0))}
+                                  </td>
+                                </>
+                              ) : publicSportSystem === 'sets_games' ? (
+                                <>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.played ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.won ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.lost ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-mono text-slate-700 dark:text-slate-300">{team.sets_won ?? 0}-{team.sets_lost ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-mono text-slate-600 dark:text-slate-300">{sDiff > 0 ? `+${sDiff}` : sDiff}</td>
+                                </>
+                              ) : publicSportSystem === 'cricket_runs' ? (
+                                <>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.played ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.won ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.tied ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.lost ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-mono text-[11px] text-blue-600 dark:text-blue-400">{nrrStr}</td>
+                                </>
+                              ) : publicSportSystem === 'bonus_points' ? (
+                                <>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.played ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.won ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.drawn ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-semibold text-slate-700 dark:text-slate-300">{team.lost ?? 0}</td>
+                                  <td className="py-2 px-2 text-center font-bold text-purple-600 dark:text-purple-400">+{team.bonus_points || team.bonus_pts || 0}</td>
                                 </>
                               ) : (
                                 <>
@@ -884,9 +978,8 @@ export default function PublicWatchPage() {
             <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-1">
               <button
                 onClick={() => setFixtureFilter('All')}
-                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
-                  fixtureFilter === 'All' ? 'bg-blue-600 text-white shadow-xs' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
+                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${fixtureFilter === 'All' ? 'bg-blue-600 text-white shadow-xs' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
               >
                 All Sports
               </button>
@@ -894,9 +987,8 @@ export default function PublicWatchPage() {
                 <button
                   key={s.id}
                   onClick={() => setFixtureFilter(s.name)}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
-                    fixtureFilter === s.name ? 'bg-blue-600 text-white shadow-xs' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${fixtureFilter === s.name ? 'bg-blue-600 text-white shadow-xs' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
                 >
                   {s.name}
                 </button>
@@ -918,22 +1010,25 @@ export default function PublicWatchPage() {
                 {fixtures.map((f) => {
                   const isLive = f.status === 'live' || f.status === 'in_progress';
                   const isFinal = f.status === 'completed' || f.status === 'draw';
+                  const isPlacementItem = !isHeadToHeadMatchFixture(f);
+                  const cat = f.event_category || f.round || '';
+                  const cleanTitle = cleanPlacementEventName(f.event_name || f.team_a_name || 'Event', cat);
+                  const podiumArr = Array.isArray(f.podium_results) ? f.podium_results : [];
 
                   return (
                     <div
                       key={f.id}
-                      className={`border rounded-2xl p-3 shadow-xs hover:border-blue-400 dark:hover:border-slate-700 transition-all ${
-                        isLive
+                      className={`border rounded-2xl p-3 shadow-xs hover:border-blue-400 dark:hover:border-slate-700 transition-all ${isLive
                           ? 'border-rose-500/60 shadow-md shadow-rose-500/10 ring-1 ring-rose-500/30 bg-rose-50/40 dark:bg-gradient-to-r dark:from-rose-950/20 dark:to-slate-900'
                           : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                      }`}
+                        }`}
                     >
                       <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1.5">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="truncate">{f.sport_name} · {f.venue_name || 'Main Field'}</span>
-                          {f.round && (
+                          <span className="truncate">{f.sport_name} · {f.venue_name || 'Main Venue'}</span>
+                          {cat && (
                             <span className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0">
-                              {f.round}
+                              {cat}
                             </span>
                           )}
                         </div>
@@ -943,25 +1038,78 @@ export default function PublicWatchPage() {
                               <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-ping" />
                               🔴 LIVE
                             </>
-                          ) : isFinal ? 'FINAL' : f.scheduled_at ? new Date(f.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'UPCOMING'}
+                          ) : isFinal ? (
+                            f.scheduled_at ? `${new Date(f.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · FINAL` : 'FINAL'
+                          ) : f.scheduled_at ? new Date(f.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'SCHEDULED'}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: f.team_a_color || '#3b82f6' }} />
-                          <span className="font-bold text-xs text-slate-900 dark:text-white truncate max-w-[140px]">{f.team_a_name}</span>
+                      {isPlacementItem ? (
+                        <div className="space-y-1.5">
+                          <div className="font-bold text-xs text-slate-900 dark:text-white">{cleanTitle}</div>
+                          {podiumArr.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                              <span className="px-2 py-0.5 rounded-lg bg-amber-100/80 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                                🥇 {formatPlacementCell(podiumArr, 1, { includePoints: false })}
+                              </span>
+                              {formatPlacementCell(podiumArr, 2, { includePoints: false }) !== '—' && (
+                                <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                  🥈 {formatPlacementCell(podiumArr, 2, { includePoints: false })}
+                                </span>
+                              )}
+                              {formatPlacementCell(podiumArr, 3, { includePoints: false }) !== '—' && (
+                                <span className="px-2 py-0.5 rounded-lg bg-orange-100/80 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300">
+                                  🥉 {formatPlacementCell(podiumArr, 3, { includePoints: false })}
+                                </span>
+                              )}
+                            </div>
+                          ) : f.team_b_name ? (
+                            <div className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">{f.team_b_name}</div>
+                          ) : (
+                            <div className="text-[11px] text-slate-400 dark:text-slate-500">Scheduled Event</div>
+                          )}
                         </div>
-                        <span className="font-mono text-sm font-black text-slate-900 dark:text-white">{f.score_a ?? '—'}</span>
-                      </div>
+                      ) : (() => {
+                        const hasScore = hasRecordedMatchScore(f);
+                        const sideA = formatTeamSideScore(f, 'A');
+                        const sideB = formatTeamSideScore(f, 'B');
+                        const subline = formatMatchScoreSubline(f);
+                        return (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: f.team_a_color || '#3b82f6' }} />
+                                <span className="font-bold text-xs text-slate-900 dark:text-white truncate max-w-[130px]">{f.team_a_name}</span>
+                              </div>
+                              <div className="text-right font-mono">
+                                <span className="text-sm font-black text-slate-900 dark:text-white">{hasScore ? sideA.primary : '—'}</span>
+                                {sideA.secondary && (
+                                  <span className="text-[10px] text-slate-400 block">{sideA.secondary}</span>
+                                )}
+                              </div>
+                            </div>
 
-                      <div className="flex items-center justify-between mt-1">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: f.team_b_color || '#ef4444' }} />
-                          <span className="font-bold text-xs text-slate-900 dark:text-white truncate max-w-[140px]">{f.team_b_name}</span>
-                        </div>
-                        <span className="font-mono text-sm font-black text-slate-900 dark:text-white">{f.score_b ?? '—'}</span>
-                      </div>
+                            <div className="flex items-center justify-between mt-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: f.team_b_color || '#ef4444' }} />
+                                <span className="font-bold text-xs text-slate-900 dark:text-white truncate max-w-[130px]">{f.team_b_name}</span>
+                              </div>
+                              <div className="text-right font-mono">
+                                <span className="text-sm font-black text-slate-900 dark:text-white">{hasScore ? sideB.primary : '—'}</span>
+                                {sideB.secondary && (
+                                  <span className="text-[10px] text-slate-400 block">{sideB.secondary}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {hasScore && subline && (
+                              <div className="text-center text-[10px] font-mono font-bold text-blue-600 dark:text-sky-400 bg-blue-500/5 rounded py-0.5 mt-1">
+                                {subline}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -1046,9 +1194,8 @@ export default function PublicWatchPage() {
                 return (
                   <div key={s.id || idx} className="h-1 flex-1 bg-white/20 rounded-full overflow-hidden">
                     <div
-                      className={`h-full bg-white rounded-full transition-all duration-75 ${
-                        isPast ? 'w-full' : isCurrent ? '' : 'w-0'
-                      }`}
+                      className={`h-full bg-white rounded-full transition-all duration-75 ${isPast ? 'w-full' : isCurrent ? '' : 'w-0'
+                        }`}
                       style={isCurrent ? { width: `${storyProgress}%` } : {}}
                     />
                   </div>
@@ -1191,11 +1338,10 @@ export default function PublicWatchPage() {
       <nav className="sm:hidden fixed bottom-3 left-4 right-4 z-40 max-w-sm mx-auto bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800/90 rounded-2xl p-1.5 shadow-2xl flex items-center justify-around transition-colors">
         <button
           onClick={() => setActiveTab('feed')}
-          className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${
-            activeTab === 'feed'
+          className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${activeTab === 'feed'
               ? 'text-blue-600 dark:text-blue-400 font-black'
               : 'text-slate-500 dark:text-slate-400 font-semibold hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
+            }`}
         >
           <div className="relative">
             <Camera size={17} />
@@ -1206,11 +1352,10 @@ export default function PublicWatchPage() {
 
         <button
           onClick={() => setActiveTab('standings')}
-          className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${
-            activeTab === 'standings'
+          className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${activeTab === 'standings'
               ? 'text-blue-600 dark:text-blue-400 font-black'
               : 'text-slate-500 dark:text-slate-400 font-semibold hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
+            }`}
         >
           <Trophy size={17} />
           <span className="text-[10px] tracking-tight">Standings</span>
@@ -1218,24 +1363,22 @@ export default function PublicWatchPage() {
 
         <button
           onClick={() => setActiveTab('fixtures')}
-          className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${
-            activeTab === 'fixtures'
+          className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${activeTab === 'fixtures'
               ? 'text-blue-600 dark:text-blue-400 font-black'
               : 'text-slate-500 dark:text-slate-400 font-semibold hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
+            }`}
         >
           <Calendar size={17} />
-          <span className="text-[10px] tracking-tight">Matches</span>
+          <span className="text-[10px] tracking-tight">{scheduleTabLabel}</span>
         </button>
 
         {latestResult && (
           <button
             onClick={() => setActiveTab('latest')}
-            className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${
-              activeTab === 'latest'
+            className={`flex-1 py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all cursor-pointer active:scale-90 ${activeTab === 'latest'
                 ? 'text-amber-600 dark:text-amber-400 font-black'
                 : 'text-amber-600/70 dark:text-amber-400/70 font-semibold hover:text-amber-700 dark:hover:text-amber-300'
-            }`}
+              }`}
           >
             <Zap size={17} className="fill-amber-500/20" />
             <span className="text-[10px] tracking-tight">Result</span>

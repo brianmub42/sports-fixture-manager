@@ -16,26 +16,38 @@ export function MobileAuthProvider({ children }) {
     }
   });
   const [activeOrgSlug, setActiveOrgSlug] = useState(() => {
-    return localStorage.getItem('mobile_org_slug') || localStorage.getItem('organization_slug') || 'demo-tournament';
+    try {
+      const u = localStorage.getItem('mobile_user') || localStorage.getItem('user');
+      const parsed = u ? JSON.parse(u) : null;
+      if (parsed?.organization_slug && parsed.organization_slug !== 'demo-tournament') {
+        return parsed.organization_slug;
+      }
+    } catch {}
+    return localStorage.getItem('mobile_org_slug') || localStorage.getItem('organization_slug') || '';
   });
   const [isLoading, setIsLoading] = useState(false);
 
   const isAuthenticated = !!token && !!user;
 
-  const login = async (email, password) => {
+  const login = async (identifier, password) => {
     setIsLoading(true);
     try {
+      const cleanIdentifier = String(identifier || '').trim();
       const res = await axios.post(`${API_BASE}/auth/login`, {
-        email: email.trim().toLowerCase(),
+        email: cleanIdentifier,
+        username: cleanIdentifier,
         password
       });
 
-      const { token: receivedToken, user: receivedUser } = res.data;
-      const orgSlug = receivedUser?.organization_slug || 'demo-tournament';
+      const { token: receivedToken, user: receivedUser, organization: receivedOrg } = res.data;
+      const orgSlug = receivedOrg?.slug || receivedUser?.organization_slug || '';
 
       localStorage.setItem('mobile_token', receivedToken);
       localStorage.setItem('mobile_user', JSON.stringify(receivedUser));
-      localStorage.setItem('mobile_org_slug', orgSlug);
+      if (orgSlug) {
+        localStorage.setItem('mobile_org_slug', orgSlug);
+        localStorage.setItem('organization_slug', orgSlug);
+      }
 
       setToken(receivedToken);
       setUser(receivedUser);
@@ -50,8 +62,10 @@ export function MobileAuthProvider({ children }) {
   const logout = () => {
     localStorage.removeItem('mobile_token');
     localStorage.removeItem('mobile_user');
+    localStorage.removeItem('mobile_org_slug');
     setToken(null);
     setUser(null);
+    setActiveOrgSlug('');
   };
 
   return (
@@ -60,6 +74,7 @@ export function MobileAuthProvider({ children }) {
         token,
         user,
         activeOrgSlug,
+        orgSlug: activeOrgSlug,
         setActiveOrgSlug,
         isAuthenticated,
         isLoading,

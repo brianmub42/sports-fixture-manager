@@ -14,12 +14,14 @@ router.get('/', async (req, res) => {
       [req.orgId]
     );
 
-    // Auto-fill scoring_system & scoring_type if null/legacy
+    // Auto-fill scoring_system & scoring_type if null or legacy 'standard_points'
     const rows = result.rows.map(row => {
       const detected = classifySport(row.name, row);
-      if (!row.scoring_system) {
+      if (!row.scoring_system || row.scoring_system === 'standard_points') {
         row.scoring_system = detected.scoring_system;
-        row.scoring_rules = row.scoring_rules || detected.scoring_rules;
+        row.scoring_rules = { ...(detected.scoring_rules || {}), ...(row.scoring_rules || {}) };
+      } else {
+        row.scoring_rules = { ...(SCORING_PARADIGMS[row.scoring_system]?.defaultRules || {}), ...(row.scoring_rules || {}) };
       }
       if (!row.scoring_type || row.scoring_type === 'points') {
         if (detected.scoring_type === 'placement') {
@@ -57,12 +59,22 @@ router.post('/', authMiddleware, requireAdmin, checkSportQuota, async (req, res)
     }
 
     // Auto-detect defaults if not explicitly provided
-    const profile = classifySport(name.trim());
+    const profile = classifySport(name.trim(), { scoring_system, scoring_type, scoring_rules });
     const finalSystem = scoring_system || profile.scoring_system;
-    const finalType = scoring_type || profile.scoring_type;
-    const finalRules = scoring_rules || profile.scoring_rules;
-    const finalWin = win_points !== undefined ? win_points : (finalRules.win_points || 3);
-    const finalDraw = draw_points !== undefined ? draw_points : (finalRules.draw_points || 1);
+    const finalType = scoring_type || (finalSystem === 'placement' ? 'placement' : profile.scoring_type);
+    const baseRules = SCORING_PARADIGMS[finalSystem]?.defaultRules || profile.scoring_rules || {};
+    const finalRules = { ...baseRules, ...(profile.scoring_rules || {}), ...(scoring_rules || {}) };
+    const finalWin = win_points !== undefined ? Number(win_points) : (finalRules.win_points ?? 3);
+    const finalDraw = draw_points !== undefined
+      ? Number(draw_points)
+      : (finalRules.tie_points ?? finalRules.draw_points ?? (finalSystem === 'sets_games' ? 0 : 1));
+    finalRules.win_points = finalWin;
+    if (finalSystem === 'cricket_runs') {
+      finalRules.tie_points = finalRules.tie_points ?? finalDraw;
+      finalRules.draw_points = finalDraw;
+    } else if (finalSystem !== 'placement') {
+      finalRules.draw_points = finalDraw;
+    }
 
     const result = await query(
       'INSERT INTO sports (organization_id, name, scoring_type, scoring_system, scoring_rules, win_points, draw_points) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
@@ -87,11 +99,26 @@ router.put('/:id', authMiddleware, requireAdmin, async (req, res) => {
 
     const current = existing.rows[0];
     const finalName = name !== undefined ? name.trim() : current.name;
-    const finalSystem = scoring_system !== undefined ? scoring_system : current.scoring_system;
-    const finalType = scoring_type !== undefined ? scoring_type : current.scoring_type;
-    const finalRules = scoring_rules !== undefined ? scoring_rules : current.scoring_rules;
-    const finalWin = win_points !== undefined ? win_points : current.win_points;
-    const finalDraw = draw_points !== undefined ? draw_points : current.draw_points;
+    const detected = classifySport(finalName, { scoring_system, scoring_type, scoring_rules });
+    const finalSystem = scoring_system !== undefined
+      ? scoring_system
+      : (current.scoring_system && current.scoring_system !== 'standard_points' ? current.scoring_system : detected.scoring_system);
+    const finalType = scoring_type !== undefined
+      ? scoring_type
+      : (finalSystem === 'placement' ? 'placement' : current.scoring_type);
+    const baseRules = SCORING_PARADIGMS[finalSystem]?.defaultRules || {};
+    const finalRules = scoring_rules !== undefined
+      ? { ...baseRules, ...scoring_rules }
+      : { ...baseRules, ...(current.scoring_rules || {}) };
+    const finalWin = win_points !== undefined ? Number(win_points) : (finalRules.win_points ?? current.win_points);
+    const finalDraw = draw_points !== undefined ? Number(draw_points) : (finalRules.tie_points ?? finalRules.draw_points ?? current.draw_points);
+    finalRules.win_points = finalWin;
+    if (finalSystem === 'cricket_runs') {
+      finalRules.tie_points = finalDraw;
+      finalRules.draw_points = finalDraw;
+    } else if (finalSystem !== 'placement') {
+      finalRules.draw_points = finalDraw;
+    }
 
     const result = await query(
       'UPDATE sports SET name = $1, scoring_type = $2, scoring_system = $3, scoring_rules = $4, win_points = $5, draw_points = $6 WHERE id = $7 AND organization_id = $8 RETURNING *',

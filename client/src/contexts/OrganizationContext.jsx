@@ -1,26 +1,51 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import { useOrganizations, useCreateOrganization } from '../hooks/useFixtures.js';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { organizationsApi, authApi } from '../api.js';
 
 const OrganizationContext = createContext(null);
 
-export function OrganizationProvider({ children }) {
-  const [currentOrgSlug, setCurrentOrgSlug] = useState(() => {
-    const pathParts = window.location.pathname.split('/');
-    if (pathParts[1] === 'watch' && pathParts[2]) {
-      const pathSlug = pathParts[2];
-      localStorage.setItem('organization_slug', pathSlug);
-      return pathSlug;
-    }
+function decodeJwtPayload(token) {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+}
 
+export function OrganizationProvider({ children }) {
+  const queryClient = useQueryClient();
+  const [activeOrgOverride, setActiveOrgOverride] = useState(null);
+
+  const [currentOrgSlug, setCurrentOrgSlug] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     const urlSlug = params.get('workspace');
     if (urlSlug) {
       localStorage.setItem('organization_slug', urlSlug);
       return urlSlug;
     }
-    return localStorage.getItem('organization_slug') || '';
+
+    const savedSlug = localStorage.getItem('organization_slug') || '';
+    const storedToken = localStorage.getItem('token');
+    if (storedToken) {
+      const payload = decodeJwtPayload(storedToken);
+      const tokenSlug = payload?.organization_slug || '';
+      if (
+        tokenSlug &&
+        payload?.role !== 'superadmin' &&
+        (!savedSlug || (savedSlug === 'demo-tournament' && tokenSlug !== 'demo-tournament'))
+      ) {
+        localStorage.setItem('organization_slug', tokenSlug);
+        return tokenSlug;
+      }
+    }
+
+    return savedSlug;
   });
 
   const { data: organizations, isLoading, refetch } = useOrganizations();
@@ -44,7 +69,11 @@ export function OrganizationProvider({ children }) {
     enabled: !!token
   });
 
-  const activeOrg = organizations?.find(o => o.slug === currentOrgSlug) || null;
+  const activeOrg =
+    organizations?.find(o => o.slug === currentOrgSlug) ||
+    (activeOrgOverride && activeOrgOverride.slug === currentOrgSlug ? activeOrgOverride : null) ||
+    myTournaments?.find(o => o.slug === currentOrgSlug) ||
+    null;
 
   useEffect(() => {
     if (currentOrgSlug) {
@@ -62,15 +91,27 @@ export function OrganizationProvider({ children }) {
   };
 
   const clearOrg = () => {
+    setActiveOrgOverride(null);
     setCurrentOrgSlug('');
     localStorage.removeItem('organization_slug');
     localStorage.removeItem('token'); // Clear token when switching back to workspace selection
     window.location.reload();
   };
 
-  const setActiveOrgSlug = (slug) => {
-    localStorage.setItem('organization_slug', slug);
-    setCurrentOrgSlug(slug);
+  const setActiveOrgSlug = (slug, orgDetails = null) => {
+    if (slug) {
+      localStorage.setItem('organization_slug', slug);
+      if (orgDetails && orgDetails.slug === slug) {
+        setActiveOrgOverride(orgDetails);
+      } else {
+        setActiveOrgOverride(prev => (prev?.slug === slug ? prev : { slug, name: orgDetails?.name || slug }));
+      }
+    } else {
+      localStorage.removeItem('organization_slug');
+      setActiveOrgOverride(null);
+    }
+    setCurrentOrgSlug(slug || '');
+    queryClient.invalidateQueries({ queryKey: ['organizations'] });
   };
 
   // Switch tournament without losing authentication

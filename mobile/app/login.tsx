@@ -38,14 +38,14 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     if (!email || !password) {
-      Alert.alert('Validation Error', 'Please fill in both email and password.');
+      Alert.alert('Validation Error', 'Please fill in both username/email and password.');
       return;
     }
 
     setLoading(true);
     try {
-      const cleanedEmail = email.trim().toLowerCase();
-      const role = await login(cleanedEmail, password);
+      const cleanedIdentifier = email.trim();
+      const role = await login(cleanedIdentifier, password);
       setLoading(false);
       
       // Route based on role
@@ -134,7 +134,7 @@ export default function LoginScreen() {
         <Text style={[styles.subtitle, { color: colors.textMuted }]}>Tournament Manager</Text>
 
         <View style={styles.inputContainer}>
-          <Text style={[styles.label, { color: colors.textSecondary }]}>Email Address</Text>
+          <Text style={[styles.label, { color: colors.textSecondary }]}>Email or Username</Text>
           <TextInput
             style={[
               styles.input,
@@ -144,9 +144,9 @@ export default function LoginScreen() {
                 color: colors.inputText,
               },
             ]}
-            placeholder="enter official email..."
+            placeholder="enter username or official email..."
             placeholderTextColor={colors.inputPlaceholder}
-            keyboardType="email-address"
+            keyboardType="default"
             autoCapitalize="none"
             autoCorrect={false}
             value={email}

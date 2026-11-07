@@ -50,8 +50,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const data = await authService.login({ email, password_hash });
       
-      // Determine org slug (fall back to email workspace code or generic if missing)
-      const userOrgSlug = data.user?.organization_slug || data.organization?.slug || 'demo-tournament';
+      // Determine org slug from user's resolved workspace (never default to demo if workspace exists)
+      const userOrgSlug = data.organization?.slug || data.user?.organization_slug || '';
 
       await authService.saveSession(data.token, data.user, userOrgSlug);
       

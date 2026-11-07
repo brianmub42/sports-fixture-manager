@@ -7,6 +7,13 @@ import TeamPill from '../components/TeamPill.jsx';
 import CreateFixtureModal from '../components/CreateFixtureModal.jsx';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { exportFixturesToPDF, exportFixturesToCSV } from '../utils/pdfExport.js';
+import { cleanPlacementEventName, formatPlacementCell } from '../utils/tournamentReports.js';
+import {
+  detectFixtureScoringSystem,
+  hasRecordedMatchScore,
+  formatMatchScoreInline,
+  formatMatchScoreSubline
+} from '../utils/sportScoringUtils.js';
 import { useToast } from '../contexts/ToastContext.jsx';
 
 export default function Fixtures({
@@ -69,19 +76,28 @@ export default function Fixtures({
     return str.slice(11, 16);
   };
 
+  const isPlacementOnlyView =
+    (filter !== 'All' && detectSportScoringSystem(filter) === 'placement') ||
+    (fixtures?.length > 0 && fixtures.every(f => detectFixtureScoringSystem(f) === 'placement'));
+  const hasMatchSportAvailable = !sportsData || sportsData.length === 0 || sportsData.some(s => s.scoring_type !== 'placement' && detectSportScoringSystem(s.name) !== 'placement');
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <Calendar className="text-blue-500" />
-            Tournament Fixtures
+            {isPlacementOnlyView ? 'Event Program & Podium Results' : 'Tournament Fixtures'}
           </h1>
-          <p className="text-gray-500 dark:text-gray-400">Complete tournament schedule</p>
+          <p className="text-gray-500 dark:text-gray-400">
+            {isPlacementOnlyView
+              ? 'Chronological meet schedule and medal placements'
+              : 'Complete tournament schedule'}
+          </p>
         </div>
         
         <div className="flex items-center gap-2 flex-wrap">
-          {isScorekeeper && (
+          {isScorekeeper && hasMatchSportAvailable && (
             <button
               type="button"
               onClick={() => setIsCreateModalOpen(true)}
@@ -135,82 +151,146 @@ export default function Fixtures({
 
       {/* Desktop view */}
       <div className="hidden sm:block overflow-hidden rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/20">
-              <th className="text-left py-3 px-4 font-semibold text-gray-500">Time</th>
-              <th className="text-left py-3 px-4 font-semibold text-gray-500">Sport</th>
-              <th className="text-left py-3 px-4 font-semibold text-gray-500">Venue</th>
-              <th className="text-left py-3 px-4 font-semibold text-gray-500">Matchup</th>
-              <th className="text-left py-3 px-4 font-semibold text-gray-500">Score</th>
-              <th className="text-left py-3 px-4 font-semibold text-gray-500">Status</th>
-              {showLineupsFeature && <th className="py-3 px-4"></th>}
-            </tr>
-          </thead>
-          <tbody>
-            {fixtures?.map(f => {
-              const isExpanded = expandedMatchId === f.id;
-              const hasTeams = f.sport_name !== 'Athletics';
-              return (
-                <>
-                  <tr 
-                    key={f.id} 
-                    onClick={() => showLineupsFeature && hasTeams && toggleExpand(f.id)}
-                    className={`border-b border-gray-100 dark:border-gray-800/50 hover:bg-gray-50/50 dark:hover:bg-gray-850/50 transition-colors ${showLineupsFeature && hasTeams ? 'cursor-pointer' : ''}`}
+        {isPlacementOnlyView ? (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/20">
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Time</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Event / Discipline</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Category</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">🥇 1st (Gold)</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">🥈 2nd (Silver)</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">🥉 3rd (Bronze)</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fixtures?.map((f, idx) => {
+                const cat = f.event_category || f.round || '—';
+                const evName = cleanPlacementEventName(f.event_name || f.team_a_name || 'Event', cat === '—' ? '' : cat);
+                const podiumArr = Array.isArray(f.podium_results) ? f.podium_results : [];
+                const goldStr = f.status === 'completed' ? formatPlacementCell(podiumArr, 1, { includePoints: false }) : '—';
+                const silverStr = f.status === 'completed' ? formatPlacementCell(podiumArr, 2, { includePoints: false }) : '—';
+                const bronzeStr = f.status === 'completed' ? formatPlacementCell(podiumArr, 3, { includePoints: false }) : '—';
+
+                return (
+                  <tr
+                    key={`${f.id}-${idx}`}
+                    className="border-b border-gray-100 dark:border-gray-800/50 hover:bg-gray-50/50 dark:hover:bg-gray-850/50 transition-colors"
                   >
                     <td className="py-3 px-4 text-gray-600 dark:text-gray-400 font-mono text-xs">{formatFixtureTime(f)}</td>
-                    <td className="py-3 px-4"><SportTag sport={f.sport_name} /></td>
-                    <td className="py-3 px-4 text-gray-600 dark:text-gray-400">{f.venue_name}</td>
-                    <td className="py-3 px-4">
-                      {f.scoring_type === 'placement' ? (
-                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">{f.team_a_name}</span>
-                      ) : (
-                        <span className="flex items-center gap-2 flex-wrap">
-                          <TeamPill code={f.team_a_code} name={f.team_a_name} logoUrl={f.team_a_logo} />
-                          <span className="text-gray-400 text-xs font-bold">vs</span>
-                          <TeamPill code={f.team_b_code} name={f.team_b_name} logoUrl={f.team_b_logo} />
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-bold tabular-nums">
-                      {f.scoring_type === 'placement' ? (
-                        f.status === 'completed' ? (
-                          <span className="text-xs text-gray-500 dark:text-gray-400 font-normal">{f.team_b_name || 'Done'}</span>
-                        ) : '—'
-                      ) : (
-                        f.score_a !== null ? `${f.score_a} - ${f.score_b}` : '—'
-                      )}
-                    </td>
+                    <td className="py-3 px-4 font-semibold text-gray-900 dark:text-gray-100">{evName}</td>
+                    <td className="py-3 px-4 text-xs text-gray-600 dark:text-gray-400">{cat}</td>
+                    <td className="py-3 px-4 text-xs font-bold text-amber-700 dark:text-amber-400">{goldStr}</td>
+                    <td className="py-3 px-4 text-xs font-semibold text-slate-700 dark:text-slate-300">{silverStr}</td>
+                    <td className="py-3 px-4 text-xs font-semibold text-orange-700 dark:text-orange-400">{bronzeStr}</td>
                     <td className="py-3 px-4">
                       {f.status === 'live' || f.status === 'in_progress' ? (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 animate-pulse">
                           <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
                           LIVE
                         </span>
-                      ) : f.status === 'completed' || f.status === 'draw' ? (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium text-green-600 bg-green-50 dark:bg-green-950/20">Done</span>
+                      ) : f.status === 'completed' ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium text-green-600 bg-green-50 dark:bg-green-950/20">Completed</span>
                       ) : (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium text-gray-400 bg-gray-50 dark:bg-gray-800/40">Upcoming</span>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium text-gray-400 bg-gray-50 dark:bg-gray-800/40">Scheduled</span>
                       )}
                     </td>
-                    {showLineupsFeature && hasTeams && (
-                      <td className="py-3 px-4 text-gray-400">
-                        {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                      </td>
-                    )}
                   </tr>
-                  {isExpanded && showLineupsFeature && hasTeams && (
-                    <tr>
-                      <td colSpan={7} className="p-0 border-b border-gray-200 dark:border-gray-800 bg-gray-50/30 dark:bg-gray-850/10">
-                        <FixtureDetails fixture={f} />
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/20">
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Time</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Sport</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Venue</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Matchup</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Score</th>
+                <th className="text-left py-3 px-4 font-semibold text-gray-500">Status</th>
+                {showLineupsFeature && <th className="py-3 px-4"></th>}
+              </tr>
+            </thead>
+            <tbody>
+              {fixtures?.map(f => {
+                const isExpanded = expandedMatchId === f.id;
+                const isPlacement = detectFixtureScoringSystem(f) === 'placement';
+                const hasTeams = !isPlacement;
+                return (
+                  <>
+                    <tr 
+                      key={f.id} 
+                      onClick={() => showLineupsFeature && hasTeams && toggleExpand(f.id)}
+                      className={`border-b border-gray-100 dark:border-gray-800/50 hover:bg-gray-50/50 dark:hover:bg-gray-850/50 transition-colors ${showLineupsFeature && hasTeams ? 'cursor-pointer' : ''}`}
+                    >
+                      <td className="py-3 px-4 text-gray-600 dark:text-gray-400 font-mono text-xs">{formatFixtureTime(f)}</td>
+                      <td className="py-3 px-4"><SportTag sport={f.sport_name} /></td>
+                      <td className="py-3 px-4 text-gray-600 dark:text-gray-400">{f.venue_name}</td>
+                      <td className="py-3 px-4">
+                        {isPlacement ? (
+                          <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">{f.team_a_name || f.event_name || 'Event'}</span>
+                        ) : (
+                          <span className="flex items-center gap-2 flex-wrap">
+                            <TeamPill code={f.team_a_code} name={f.team_a_name} logoUrl={f.team_a_logo} />
+                            <span className="text-gray-400 text-xs font-bold">vs</span>
+                            <TeamPill code={f.team_b_code} name={f.team_b_name} logoUrl={f.team_b_logo} />
+                          </span>
+                        )}
                       </td>
+                      <td className="py-3 px-4 font-bold tabular-nums">
+                        {isPlacement ? (
+                          f.status === 'completed' ? (
+                            <span className="text-xs text-gray-500 dark:text-gray-400 font-normal">{f.team_b_name || 'Done'}</span>
+                          ) : '—'
+                        ) : hasRecordedMatchScore(f) ? (
+                          <div>
+                            <div className="font-mono text-xs sm:text-sm text-gray-900 dark:text-gray-100">
+                              {formatMatchScoreInline(f)}
+                            </div>
+                            {detectFixtureScoringSystem(f) === 'cricket_runs' && formatMatchScoreSubline(f) && (
+                              <div className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 mt-0.5">
+                                {formatMatchScoreSubline(f)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {f.status === 'live' || f.status === 'in_progress' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 animate-pulse">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                            LIVE
+                          </span>
+                        ) : f.status === 'completed' || f.status === 'draw' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium text-green-600 bg-green-50 dark:bg-green-950/20">Done</span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium text-gray-400 bg-gray-50 dark:bg-gray-800/40">Upcoming</span>
+                        )}
+                      </td>
+                      {showLineupsFeature && hasTeams && (
+                        <td className="py-3 px-4 text-gray-400">
+                          {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                        </td>
+                      )}
                     </tr>
-                  )}
-                </>
-              );
-            })}
-          </tbody>
-        </table>
+                    {isExpanded && showLineupsFeature && hasTeams && (
+                      <tr>
+                        <td colSpan={7} className="p-0 border-b border-gray-200 dark:border-gray-800 bg-gray-50/30 dark:bg-gray-850/10">
+                          <FixtureDetails fixture={f} />
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {/* Mobile view */}
@@ -245,21 +325,33 @@ export default function Fixtures({
                   </div>
                 </div>
                 <div className="flex items-center justify-center gap-3 py-1">
-                  {f.scoring_type === 'placement' ? (
+                  {detectFixtureScoringSystem(f) === 'placement' ? (
                     <div className="flex flex-col items-center gap-1 w-full">
-                      <span className="text-sm font-semibold text-center text-gray-900 dark:text-gray-100">{f.team_a_name}</span>
+                      <span className="text-sm font-semibold text-center text-gray-900 dark:text-gray-100">
+                        {cleanPlacementEventName(f.event_name || f.team_a_name || 'Event', f.event_category || f.round || '')}
+                      </span>
+                      {(f.event_category || f.round) && (
+                        <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">{f.event_category || f.round}</span>
+                      )}
                       {f.status === 'completed' && (
-                        <span className="text-[10px] text-gray-500 dark:text-gray-400 font-normal text-center">{f.team_b_name}</span>
+                        <span className="text-[11px] text-gray-600 dark:text-gray-300 font-medium text-center">{f.team_b_name}</span>
                       )}
                     </div>
                   ) : (
-                    <>
-                      <TeamPill code={f.team_a_code} name={f.team_a_name} logoUrl={f.team_a_logo} />
-                      <span className="text-xs text-gray-400 font-bold">
-                        {f.score_a !== null ? `${f.score_a} - ${f.score_b}` : 'vs'}
-                      </span>
-                      <TeamPill code={f.team_b_code} name={f.team_b_name} logoUrl={f.team_b_logo} />
-                    </>
+                    <div className="flex flex-col items-center gap-1 w-full">
+                      <div className="flex items-center justify-center gap-3">
+                        <TeamPill code={f.team_a_code} name={f.team_a_name} logoUrl={f.team_a_logo} />
+                        <span className="text-xs text-gray-700 dark:text-gray-200 font-mono font-bold">
+                          {hasRecordedMatchScore(f) ? formatMatchScoreInline(f) : 'vs'}
+                        </span>
+                        <TeamPill code={f.team_b_code} name={f.team_b_name} logoUrl={f.team_b_logo} />
+                      </div>
+                      {detectFixtureScoringSystem(f) === 'cricket_runs' && formatMatchScoreSubline(f) && (
+                        <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 text-center">
+                          {formatMatchScoreSubline(f)}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
                 <div className="flex justify-between text-[10px] text-gray-400">

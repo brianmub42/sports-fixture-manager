@@ -120,10 +120,12 @@ router.post('/', authMiddleware, async (req, res) => {
         const itemSportId = item.sport_id || sportId;
         const isAthletic = item.is_athletics || item.category !== undefined || scoringType === 'placement' || format === 'placement';
         if (isAthletic) {
+          const evName = item.name || item.team_a_name;
+          const isRelay = item.is_relay !== undefined ? Boolean(item.is_relay) : Boolean(/relay|4x[0-9]+/i.test(evName));
           await query(`
-            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-          `, [req.orgId, itemSportId, item.venue_id, item.name || item.team_a_name, item.category || 'Open', item.scheduled_at, item.duration || 15, item.status || 'upcoming']);
+            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status, is_relay)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          `, [req.orgId, itemSportId, item.venue_id, evName, item.category || 'Open', item.scheduled_at, item.duration || 15, item.status || 'upcoming', isRelay]);
         } else {
           await query(`
             INSERT INTO fixtures (organization_id, sport_id, venue_id, round, team_a_id, team_b_id, scheduled_at, duration_minutes, status, notes, score_details)
@@ -265,10 +267,11 @@ router.post('/', authMiddleware, async (req, res) => {
       // Save to database if requested
       if (saveToDb) {
         for (const e of generatedEvents) {
+          const isRelay = e.is_relay !== undefined ? Boolean(e.is_relay) : Boolean(/relay|4x[0-9]+/i.test(e.name));
           await query(`
-            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-          `, [req.orgId, e.sport_id, e.venue_id, e.name, e.category, e.scheduled_at, e.duration, e.status]);
+            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status, is_relay)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          `, [req.orgId, e.sport_id, e.venue_id, e.name, e.category, e.scheduled_at, e.duration, e.status, isRelay]);
         }
       }
 
@@ -636,10 +639,11 @@ router.post('/multi-sport', authMiddleware, async (req, res) => {
     if (saveToDb) {
       for (const item of allFixtures) {
         if (item.is_athletics) {
+          const isRelay = item.is_relay !== undefined ? Boolean(item.is_relay) : Boolean(/relay|4x[0-9]+/i.test(item.name));
           await query(`
-            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-          `, [req.orgId, item.sport_id, item.venue_id, item.name, item.category, item.scheduled_at, item.duration, item.status]);
+            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status, is_relay)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          `, [req.orgId, item.sport_id, item.venue_id, item.name, item.category, item.scheduled_at, item.duration, item.status, isRelay]);
         } else {
           await query(`
             INSERT INTO fixtures (organization_id, sport_id, venue_id, round, team_a_id, team_b_id, scheduled_at, duration_minutes, status, notes)

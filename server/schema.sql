@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS athletics_events (
     status VARCHAR(20) DEFAULT 'upcoming',
     scheduled_at TIMESTAMP,
     duration_minutes INT DEFAULT 4,
+    is_relay BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT NOW()
 );
 
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS athletics_results (
     time_ms INT,
     distance_m NUMERIC(8,2),
     tied BOOLEAN DEFAULT FALSE,
+    lane_or_position INT,
     status VARCHAR(10) DEFAULT 'OK',
     created_at TIMESTAMP DEFAULT NOW()
 );
@@ -289,5 +291,25 @@ CREATE TABLE IF NOT EXISTS superadmin_audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON superadmin_audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON superadmin_audit_logs(action);
+
+-- Custom Report Templates for User-Defined Reports
+CREATE TABLE IF NOT EXISTS report_templates (
+    id SERIAL PRIMARY KEY,
+    organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name VARCHAR(150) NOT NULL,
+    description TEXT,
+    category VARCHAR(50) DEFAULT 'custom',
+    data_source VARCHAR(50) NOT NULL,
+    orientation VARCHAR(20) DEFAULT 'portrait',
+    page_size VARCHAR(10) DEFAULT 'a4',
+    is_favorite BOOLEAN DEFAULT false,
+    config JSONB NOT NULL,
+    created_by INT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_report_templates_org ON report_templates(organization_id);
+CREATE INDEX IF NOT EXISTS idx_report_templates_fav ON report_templates(organization_id, is_favorite);
 
 

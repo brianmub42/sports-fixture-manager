@@ -1,34 +1,37 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
-import { 
-  useAthleticsEvents, 
-  useAthleticsSports, 
-  useCreateAthleticsEvent, 
-  useUpdateAthleticsEvent, 
-  useDeleteAthleticsEvent, 
-  useSaveAthleticsResults 
+import {
+  useAthleticsEvents,
+  useAthleticsSports,
+  useCreateAthleticsEvent,
+  useUpdateAthleticsEvent,
+  useDeleteAthleticsEvent,
+  useSaveAthleticsResults
 } from '../hooks/useAthletics.js';
 import { useVenues, useTeams, useSettings } from '../hooks/useFixtures.js';
 import TeamPill from '../components/TeamPill.jsx';
 import SportTag from '../components/SportTag.jsx';
 import { useToast } from '../contexts/ToastContext.jsx';
-import { 
-  Award, 
-  Calendar, 
-  Clock, 
-  Edit2, 
-  MapPin, 
-  Plus, 
-  Trash2, 
-  Trophy, 
-  X, 
-  Check, 
+import {
+  Award,
+  Calendar,
+  Clock,
+  Edit2,
+  MapPin,
+  Plus,
+  Trash2,
+  Trophy,
+  X,
+  Check,
   Timer,
   Ruler,
   User,
-  AlertCircle
+  AlertCircle,
+  Printer,
+  Medal
 } from 'lucide-react';
+import { exportIndividualMedalsPDF } from '../utils/tournamentReports.js';
 
 const getLocalDateTimeString = () => {
   const now = new Date();
@@ -42,8 +45,8 @@ const getLocalDateTimeString = () => {
 
 const getPlacementLabel = (num, pointsAllocation) => {
   const suffix = num === 1 ? 'st (Gold)' :
-                 num === 2 ? 'nd (Silver)' :
-                 num === 3 ? 'rd (Bronze)' : 'th';
+    num === 2 ? 'nd (Silver)' :
+      num === 3 ? 'rd (Bronze)' : 'th';
   let pts = 0;
   if (pointsAllocation) {
     if (pointsAllocation[num] !== undefined) {
@@ -199,6 +202,24 @@ export function isFieldEventName(name) {
   return FIELD_EVENT_KEYWORDS.some(kw => lower.includes(kw));
 }
 
+export function isRelayEvent(event) {
+  if (!event) return false;
+  if (typeof event === 'object' && event.is_relay !== undefined && event.is_relay !== null) {
+    return Boolean(event.is_relay);
+  }
+  const name = typeof event === 'string' ? event : event?.name || '';
+  return /relay|4x[0-9]+/i.test(name);
+}
+
+export function getEventPointsAllocation(event, settings) {
+  const isRelay = isRelayEvent(event);
+  const relayPoints = settings?.relay_points_allocation;
+  if (isRelay && relayPoints && Object.keys(relayPoints).length > 0) {
+    return { allocation: relayPoints, isRelay: true };
+  }
+  return { allocation: settings?.points_allocation || null, isRelay: false };
+}
+
 // Compute live placements for distance / height field events:
 // Highest distance/height wins 1st place! (e.g. 6.45m beats 5.90m)
 // Ties get dead heats (e.g. both T-1st, next is 3rd).
@@ -262,13 +283,12 @@ function DistanceInput({ value = '', onChange, disabled, placeholder = '0.00' })
         disabled={disabled}
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`w-full py-1.5 pl-3 pr-7 text-center font-mono font-bold text-xs rounded-lg border transition-all ${
-          disabled
+        className={`w-full py-1.5 pl-3 pr-7 text-center font-mono font-bold text-xs rounded-lg border transition-all ${disabled
             ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-600 border-gray-200 dark:border-gray-800 cursor-not-allowed'
             : value && parseFloat(value) > 0
-            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-bold border-emerald-400 dark:border-emerald-700'
-            : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700 focus:border-emerald-500'
-        }`}
+              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-bold border-emerald-400 dark:border-emerald-700'
+              : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700 focus:border-emerald-500'
+          }`}
       />
       <span className="absolute right-2 text-[11px] font-bold text-gray-400 pointer-events-none">
         m
@@ -342,14 +362,13 @@ function StopwatchTimeInput({ value = '', onChange, disabled, placeholder = '00:
         placeholder={placeholder}
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}
-        onChange={() => {}}
-        className={`w-full py-1.5 px-2 text-center font-mono text-xs rounded-lg border transition-all ${
-          disabled
+        onChange={() => { }}
+        className={`w-full py-1.5 px-2 text-center font-mono text-xs rounded-lg border transition-all ${disabled
             ? 'bg-gray-100 dark:bg-gray-800/40 text-gray-400 border-gray-200 dark:border-gray-800 cursor-not-allowed'
             : value
-            ? 'bg-blue-50/60 dark:bg-blue-950/30 text-blue-600 dark:text-blue-300 font-bold border-blue-400 dark:border-blue-700'
-            : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700 focus:border-blue-500'
-        }`}
+              ? 'bg-blue-50/60 dark:bg-blue-950/30 text-blue-600 dark:text-blue-300 font-bold border-blue-400 dark:border-blue-700'
+              : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700 focus:border-blue-500'
+          }`}
       />
       {value && !disabled && (
         <button
@@ -399,6 +418,7 @@ export default function AthleticsPage() {
   const [eventScheduledAt, setEventScheduledAt] = useState(getLocalDateTimeString());
   const [eventDuration, setEventDuration] = useState(15);
   const [eventStatus, setEventStatus] = useState('upcoming');
+  const [eventIsRelay, setEventIsRelay] = useState(false);
 
   // Form States for Results Logging
   const [entryMode, setEntryMode] = useState('manual'); // 'manual' | 'by_time'
@@ -416,6 +436,7 @@ export default function AthleticsPage() {
       setEventScheduledAt(event.scheduled_at ? event.scheduled_at.slice(0, 16) : '');
       setEventDuration(event.duration_minutes || 15);
       setEventStatus(event.status || 'upcoming');
+      setEventIsRelay(event.is_relay !== undefined ? Boolean(event.is_relay) : Boolean(/relay|4x[0-9]+/i.test(event.name)));
     } else {
       setEditingEvent(null);
       setEventName('');
@@ -425,6 +446,7 @@ export default function AthleticsPage() {
       setEventScheduledAt(getLocalDateTimeString());
       setEventDuration(15);
       setEventStatus('upcoming');
+      setEventIsRelay(false);
     }
     setIsEventModalOpen(true);
   };
@@ -444,7 +466,8 @@ export default function AthleticsPage() {
       venue_id: parseInt(eventVenueId),
       scheduled_at: eventScheduledAt ? (eventScheduledAt.length === 16 ? `${eventScheduledAt}:00` : eventScheduledAt) : null,
       duration_minutes: parseInt(eventDuration),
-      status: eventStatus
+      status: eventStatus,
+      is_relay: eventIsRelay
     };
 
     if (editingEvent) {
@@ -498,15 +521,15 @@ export default function AthleticsPage() {
   const openResultModal = (event) => {
     setSelectedEventForResults(event);
     const isField = isFieldEventName(event?.name);
-    
+
     // 1. Prepare Manual placements array
     const totalPositions = teams?.length || 6;
-    const newPlacements = Array(totalPositions).fill(null).map(() => ({ 
-      teamId: '', 
-      athleteName: '', 
-      notes: '', 
-      timeSec: '', 
-      distanceM: '' 
+    const newPlacements = Array(totalPositions).fill(null).map(() => ({
+      teamId: '',
+      athleteName: '',
+      notes: '',
+      timeSec: '',
+      distanceM: ''
     }));
 
     // 2. Prepare By Time / By Distance lanes array with participating teams
@@ -591,9 +614,11 @@ export default function AthleticsPage() {
   const handleSaveResults = (e) => {
     e.preventDefault();
     const isField = isFieldEventName(selectedEventForResults?.name);
+    const { allocation: activePointsAllocation, isRelay: isRelayScale } = getEventPointsAllocation(selectedEventForResults, settings);
+    const scaleLabel = isRelayScale ? 'Relay Points Allocation' : 'Points Allocation';
 
     if (entryMode === 'by_distance') {
-      const computedLanes = computeDistancePlacements(lanes, settings?.points_allocation);
+      const computedLanes = computeDistancePlacements(lanes, activePointsAllocation);
 
       // Multi-position team scoring allowed: cumulative points and medals are credited to the team
 
@@ -614,7 +639,7 @@ export default function AthleticsPage() {
       const unconfiguredPlacements = [];
       computedLanes.forEach(l => {
         if (l.teamId && l.placement) {
-          const ptsAllocation = settings?.points_allocation;
+          const ptsAllocation = activePointsAllocation;
           if (!ptsAllocation || (ptsAllocation[l.placement] === undefined && ptsAllocation[String(l.placement)] === undefined)) {
             unconfiguredPlacements.push(l.placement);
           }
@@ -622,7 +647,7 @@ export default function AthleticsPage() {
       });
 
       if (unconfiguredPlacements.length > 0) {
-        alert(`Point allocation for Position(s) ${[...new Set(unconfiguredPlacements)].join(', ')} is not configured in Settings. Please ask the administrator to configure points for all positions before saving results.`);
+        alert(`Point allocation for Position(s) ${[...new Set(unconfiguredPlacements)].join(', ')} is not configured in Settings (${scaleLabel}). Please ask the administrator to configure points for all positions before saving results.`);
         return;
       }
 
@@ -648,7 +673,7 @@ export default function AthleticsPage() {
     }
 
     if (entryMode === 'by_time') {
-      const computedLanes = computeTimePlacements(lanes, settings?.points_allocation);
+      const computedLanes = computeTimePlacements(lanes, activePointsAllocation);
 
       // Multi-lane team scoring allowed: cumulative points and medals are credited to the team
 
@@ -669,7 +694,7 @@ export default function AthleticsPage() {
       const unconfiguredPlacements = [];
       computedLanes.forEach(l => {
         if (l.teamId && l.placement) {
-          const ptsAllocation = settings?.points_allocation;
+          const ptsAllocation = activePointsAllocation;
           if (!ptsAllocation || (ptsAllocation[l.placement] === undefined && ptsAllocation[String(l.placement)] === undefined)) {
             unconfiguredPlacements.push(l.placement);
           }
@@ -677,7 +702,7 @@ export default function AthleticsPage() {
       });
 
       if (unconfiguredPlacements.length > 0) {
-        alert(`Point allocation for Position(s) ${[...new Set(unconfiguredPlacements)].join(', ')} is not configured in Settings. Please ask the administrator to configure points for all positions before saving results.`);
+        alert(`Point allocation for Position(s) ${[...new Set(unconfiguredPlacements)].join(', ')} is not configured in Settings (${scaleLabel}). Please ask the administrator to configure points for all positions before saving results.`);
         return;
       }
 
@@ -714,7 +739,7 @@ export default function AthleticsPage() {
     placements.forEach((p, idx) => {
       if (p.teamId) {
         const placement = idx + 1;
-        const ptsAllocation = settings?.points_allocation;
+        const ptsAllocation = activePointsAllocation;
         if (!ptsAllocation || (ptsAllocation[placement] === undefined && ptsAllocation[String(placement)] === undefined)) {
           unconfiguredPlacements.push(placement);
         }
@@ -722,18 +747,21 @@ export default function AthleticsPage() {
     });
 
     if (unconfiguredPlacements.length > 0) {
-      alert(`Point allocation for Position(s) ${unconfiguredPlacements.join(', ')} is not configured in Settings. Please ask the administrator to configure points for all positions before saving results.`);
+      alert(`Point allocation for Position(s) ${unconfiguredPlacements.join(', ')} is not configured in Settings (${scaleLabel}). Please ask the administrator to configure points for all positions before saving results.`);
       return;
     }
 
     const resultsPayload = placements
       .map((p, idx) => {
         if (!p.teamId) return null;
+        const place = idx + 1;
+        const pts = activePointsAllocation?.[place] ?? activePointsAllocation?.[String(place)] ?? 0;
         return {
           teamId: parseInt(p.teamId, 10),
           athleteName: (p.athleteName || '').trim() || null,
           notes: (p.notes || '').trim() || null,
-          placement: idx + 1,
+          placement: place,
+          points: Number(pts),
           timeMs: (!isField && p.timeSec) ? Math.round(parseFloat(p.timeSec) * 1000) : null,
           distanceM: (isField && p.distanceM) ? parseFloat(p.distanceM) : null,
           tied: false,
@@ -769,15 +797,32 @@ export default function AthleticsPage() {
           <p className="text-gray-500 dark:text-gray-400">View and manage placement-based sports fixtures and results</p>
         </div>
 
-        {isAuthenticated && (
-          <button
-            onClick={() => openEventModal()}
-            className="k-btn bg-gray-900 text-white dark:bg-white dark:text-gray-900 flex items-center gap-2 hover:bg-gray-800 dark:hover:bg-gray-100"
-          >
-            <Plus size={16} />
-            Create Event
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {events?.some(e => e.status === 'completed' && e.results?.some(r => r.placement <= 3)) && (
+            <button
+              type="button"
+              onClick={() => exportIndividualMedalsPDF({
+                events: events || [],
+                settings,
+                filters: { sportName: selectedSport }
+              })}
+              className="k-btn bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold flex items-center gap-2 shadow-sm cursor-pointer"
+              title="Download Individual Medals & Team Awards Report"
+            >
+              <Medal size={16} />
+              <span>Individual Medals PDF</span>
+            </button>
+          )}
+          {isAuthenticated && (
+            <button
+              onClick={() => openEventModal()}
+              className="k-btn bg-gray-900 text-white dark:bg-white dark:text-gray-900 flex items-center gap-2 hover:bg-gray-800 dark:hover:bg-gray-100"
+            >
+              <Plus size={16} />
+              Create Event
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filters & Control bar */}
@@ -791,11 +836,10 @@ export default function AthleticsPage() {
                 <button
                   key={sport}
                   onClick={() => setSelectedSport(sport)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    selectedSport === sport
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${selectedSport === sport
                       ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
                       : 'bg-gray-50 dark:bg-gray-850 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-400'
-                  }`}
+                    }`}
                 >
                   {sport}
                 </button>
@@ -811,11 +855,10 @@ export default function AthleticsPage() {
                 <button
                   key={status}
                   onClick={() => setSelectedStatus(status)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
-                    selectedStatus === status
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${selectedStatus === status
                       ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
                       : 'bg-gray-50 dark:bg-gray-850 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-400'
-                  }`}
+                    }`}
                 >
                   {status === 'All' ? 'All' : status}
                 </button>
@@ -831,8 +874,8 @@ export default function AthleticsPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {filteredEvents.map(event => (
-            <div 
-              key={event.id} 
+            <div
+              key={event.id}
               className="k-card border border-gray-150/80 dark:border-gray-800 bg-white dark:bg-gray-850/20 p-5 rounded-xl hover:shadow-md transition-shadow flex flex-col justify-between"
             >
               <div>
@@ -844,11 +887,10 @@ export default function AthleticsPage() {
                       {event.category}
                     </span>
                   </div>
-                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                    event.status === 'completed' 
-                      ? 'text-green-600 bg-green-50 dark:bg-green-950/20' 
+                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${event.status === 'completed'
+                      ? 'text-green-600 bg-green-50 dark:bg-green-950/20'
                       : 'text-blue-600 bg-blue-50 dark:bg-blue-950/20'
-                  }`}>
+                    }`}>
                     {event.status === 'completed' ? 'Completed' : 'Upcoming'}
                   </span>
                 </div>
@@ -860,7 +902,7 @@ export default function AthleticsPage() {
                   <div className="flex items-center gap-1.5">
                     <Calendar size={14} className="text-gray-400 shrink-0" />
                     <span>
-                      {event.scheduled_at 
+                      {event.scheduled_at
                         ? new Date(event.scheduled_at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
                         : 'No date set'}
                     </span>
@@ -868,7 +910,7 @@ export default function AthleticsPage() {
                   <div className="flex items-center gap-1.5">
                     <Clock size={14} className="text-gray-400 shrink-0" />
                     <span>
-                      {event.scheduled_at 
+                      {event.scheduled_at
                         ? new Date(event.scheduled_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
                         : 'No time set'}
                     </span>
@@ -886,20 +928,36 @@ export default function AthleticsPage() {
                 {/* Results display for completed events */}
                 {event.status === 'completed' && event.results && event.results.length > 0 && (
                   <div className="bg-gray-50 dark:bg-gray-800/35 border border-gray-100 dark:border-gray-800 p-3 rounded-lg space-y-2 mb-6">
-                    <h4 className="text-xs uppercase font-bold text-gray-400 flex items-center gap-1 mb-1">
-                      <Award size={13} className="text-yellow-500" /> Placements & Medals
-                    </h4>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <h4 className="text-xs uppercase font-bold text-gray-400 flex items-center gap-1">
+                        <Award size={13} className="text-yellow-500" /> Placements &amp; Medals
+                      </h4>
+                      {event.results.some(r => (!r.status || r.status === 'OK') && r.placement <= 3) && (
+                        <button
+                          type="button"
+                          onClick={() => exportIndividualMedalsPDF({
+                            events: [event],
+                            settings,
+                            filters: { eventId: event.id }
+                          })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800 text-[11px] font-bold transition-colors cursor-pointer"
+                          title="Print Immediate Post-Event Individual Medal Presentation Sheet"
+                        >
+                          <Printer size={12} />
+                          <span>Print Event Awards</span>
+                        </button>
+                      )}
+                    </div>
                     <div className="grid grid-cols-1 gap-2 max-h-80 overflow-y-auto pr-1">
                       {event.results.map((r, i) => (
                         <div key={r.id || `${r.placement}-${r.team_id}`} className="flex justify-between items-center py-1.5 border-b border-gray-100/50 dark:border-gray-800 last:border-0">
                           <div className="flex items-center gap-2">
-                            <span className={`min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-bold ${
-                              r.status && r.status !== 'OK' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/40 dark:text-rose-400 border border-rose-300 dark:border-rose-800' :
-                              r.placement === 1 ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-950/40 dark:text-yellow-400' :
-                              r.placement === 2 ? 'bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-300' :
-                              r.placement === 3 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400' :
-                              'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'
-                            }`}>
+                            <span className={`min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-bold ${r.status && r.status !== 'OK' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/40 dark:text-rose-400 border border-rose-300 dark:border-rose-800' :
+                                r.placement === 1 ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-950/40 dark:text-yellow-400' :
+                                  r.placement === 2 ? 'bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-300' :
+                                    r.placement === 3 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400' :
+                                      'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'
+                              }`}>
                               {r.status && r.status !== 'OK' ? r.status : (r.tied ? `T-${r.placement}` : r.placement)}
                             </span>
                             <div className="flex flex-col">
@@ -976,11 +1034,10 @@ export default function AthleticsPage() {
 
                     <button
                       onClick={() => openResultModal(event)}
-                      className={`text-xs py-1.5 px-3 rounded-lg font-bold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer ${
-                        event.status === 'completed'
+                      className={`text-xs py-1.5 px-3 rounded-lg font-bold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer ${event.status === 'completed'
                           ? 'bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200'
                           : 'bg-purple-600 hover:bg-purple-700 text-white shadow-purple-500/20'
-                      }`}
+                        }`}
                     >
                       <Award size={14} className={event.status === 'completed' ? 'text-purple-500' : 'text-white'} />
                       {event.status === 'completed' ? 'Modify Placements' : 'Capture Results'}
@@ -1030,9 +1087,15 @@ export default function AthleticsPage() {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. 100m Sprint, Egg & Spoon Race"
+                  placeholder="e.g. 100m Sprint, 4x100m Relay"
                   value={eventName}
-                  onChange={e => setEventName(e.target.value)}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setEventName(val);
+                    if (!editingEvent && /relay|4x[0-9]+/i.test(val)) {
+                      setEventIsRelay(true);
+                    }
+                  }}
                   className="w-full p-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100"
                 />
               </div>
@@ -1103,6 +1166,21 @@ export default function AthleticsPage() {
                     <option value="Open" />
                     <option value="Seniors" />
                     <option value="Sub-Juniors" />
+                    <option value="2020" />
+                    <option value="2019" />
+                    <option value="2018" />
+                    <option value="2017" />
+                    <option value="2016" />
+                    <option value="2015" />
+                    <option value="2014" />
+                    <option value="2013" />
+                    <option value="2012" />
+                    <option value="2011" />
+                    <option value="2010" />
+                    <option value="2009" />
+                    <option value="2008" />
+                    <option value="2007" />
+                    <option value="2006" />
                   </datalist>
                 </div>
               </div>
@@ -1155,6 +1233,26 @@ export default function AthleticsPage() {
                     <option value="completed">Completed</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Relay Event Toggle */}
+              <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 rounded-xl">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={eventIsRelay}
+                    onChange={e => setEventIsRelay(e.target.checked)}
+                    className="mt-0.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div>
+                    <span className="block text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                      🤝 Team Relay Event
+                    </span>
+                    <span className="block text-[11px] text-emerald-700 dark:text-emerald-400">
+                      Awards points based on the Relay Points Allocation schedule configured in Settings.
+                    </span>
+                  </div>
+                </label>
               </div>
 
               <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-gray-800">
@@ -1212,11 +1310,10 @@ export default function AthleticsPage() {
                   <button
                     type="button"
                     onClick={() => setEntryMode('manual')}
-                    className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      entryMode === 'manual'
+                    className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${entryMode === 'manual'
                         ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-sm'
                         : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
-                    }`}
+                      }`}
                   >
                     <Award size={14} />
                     <span>Manual Mode</span>
@@ -1225,11 +1322,10 @@ export default function AthleticsPage() {
                     <button
                       type="button"
                       onClick={() => setEntryMode('by_distance')}
-                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                        entryMode === 'by_distance'
+                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${entryMode === 'by_distance'
                           ? 'bg-emerald-600 text-white shadow-sm'
                           : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
-                      }`}
+                        }`}
                     >
                       <Ruler size={14} />
                       <span>By Distance / Height Mode</span>
@@ -1238,11 +1334,10 @@ export default function AthleticsPage() {
                     <button
                       type="button"
                       onClick={() => setEntryMode('by_time')}
-                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                        entryMode === 'by_time'
+                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${entryMode === 'by_time'
                           ? 'bg-blue-600 text-white shadow-sm'
                           : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
-                      }`}
+                        }`}
                     >
                       <Clock size={14} />
                       <span>By Time Mode</span>
@@ -1252,470 +1347,489 @@ export default function AthleticsPage() {
               );
             })()}
 
-            {!settings?.points_allocation ? (
-              <div className="space-y-4 mt-2">
-                <div className="p-3.5 bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-400 rounded-xl text-xs leading-relaxed animate-pulse">
-                  <strong>Points Allocation Not Configured:</strong> The workspace administrator has not configured the points allocation and positions yet. Please configure it in <strong>Settings</strong> before logging event results.
-                </div>
-                <div className="flex justify-end pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsResultModalOpen(false)}
-                    className="px-4 py-2 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-lg font-medium text-xs transition-colors cursor-pointer"
-                  >
-                    Close
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={handleSaveResults} className="space-y-4">
-                {entryMode === 'by_distance' ? (
-                  /* BY DISTANCE / HEIGHT MODE */
-                  <div className="space-y-3">
-                    <div className="p-3 bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 rounded-xl text-xs flex items-start gap-2 text-emerald-800 dark:text-emerald-300">
-                      <Ruler size={16} className="shrink-0 mt-0.5 text-emerald-500" />
-                      <div>
-                        <p className="font-bold">Distance / Height Entry (meters e.g. 6.45m or 1.85m)</p>
-                        <p className="text-[11px] opacity-80 mt-0.5 leading-relaxed">
-                          Highest measurement wins 1st place! Placements, ties (e.g. T-1st), and points table update live. Mark fouls as FOUL or NM (No Mark).
-                        </p>
-                      </div>
-                    </div>
+            {(() => {
+              const { allocation: modalPointsAllocation, isRelay: isModalRelay } = getEventPointsAllocation(selectedEventForResults, settings);
 
-                    <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800">
-                      <table className="w-full text-xs">
-                        <thead className="bg-gray-50/90 dark:bg-gray-800/50 border-b border-gray-200 dark:border-gray-800 text-gray-500 font-semibold">
-                          <tr>
-                            <th className="py-2 px-2 text-left w-12">Pos</th>
-                            <th className="py-2 px-2 text-left w-48">Team</th>
-                            <th className="py-2 px-2 text-left min-w-[180px]">Athlete (Optional)</th>
-                            <th className="py-2 px-2 text-center w-32">Distance / Height (m)</th>
-                            <th className="py-2 px-2 text-center w-28">Status</th>
-                            <th className="py-2 px-2 text-center w-24">Rank &amp; Pts</th>
-                            <th className="py-2 px-1 text-center w-7"></th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-100 dark:divide-gray-800 bg-white dark:bg-gray-900">
-                          {computeDistancePlacements(lanes, settings?.points_allocation).map((lane, idx) => {
-                            const badge = getPlacementBadge(lane.placement, lane.tied, lane.status, lane.points);
-                            return (
-                              <tr key={idx} className="hover:bg-gray-50/60 dark:hover:bg-gray-800/30 transition-colors">
-                                <td className="py-2 px-2 font-bold text-gray-500 align-top pt-3">
-                                  <span className="w-6 h-6 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-mono">
-                                    P{lane.laneNumber}
-                                  </span>
-                                </td>
-                                <td className="py-2 px-2 align-top pt-2.5">
-                                  <select
-                                    value={lane.teamId}
-                                    onChange={e => {
-                                      const updated = [...lanes];
-                                      updated[idx].teamId = e.target.value;
-                                      setLanes(updated);
-                                    }}
-                                    className="w-full p-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs"
-                                  >
-                                    <option value="">-- Unassigned --</option>
-                                    {teams?.map(t => (
-                                      <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
-                                    ))}
-                                  </select>
-                                </td>
-                                <td className="py-2 px-2 align-top pt-2.5">
-                                  <div className="relative">
-                                    <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                                    <input
-                                      type="text"
-                                      placeholder="Athlete Name (Optional)"
-                                      value={lane.athleteName || ''}
-                                      onChange={e => {
-                                        const updated = [...lanes];
-                                        updated[idx].athleteName = e.target.value;
-                                        setLanes(updated);
-                                      }}
-                                      className="w-full pl-7 pr-2 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
-                                    />
-                                  </div>
-                                  {['FOUL', 'DQ', 'DSQ'].includes(lane.status) && (
-                                    <div className="mt-1 flex flex-col gap-1">
-                                      <input
-                                        type="text"
-                                        placeholder="Foul/infraction note (optional)"
-                                        value={lane.notes || ''}
-                                        onChange={e => {
-                                          const updated = [...lanes];
-                                          updated[idx].notes = e.target.value;
-                                          setLanes(updated);
-                                        }}
-                                        className="w-full px-2 py-1 bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 rounded text-[11px] text-rose-700 dark:text-rose-300 placeholder:text-rose-400"
-                                      />
-                                    </div>
-                                  )}
-                                </td>
-                                <td className="py-2 px-2 align-top pt-2.5">
-                                  <DistanceInput
-                                    value={lane.distanceStr}
-                                    disabled={!['OK'].includes(lane.status)}
-                                    onChange={newDist => {
-                                      const updated = [...lanes];
-                                      updated[idx].distanceStr = newDist;
-                                      setLanes(updated);
-                                    }}
-                                  />
-                                </td>
-                                <td className="py-2 px-2 text-center align-top pt-2.5">
-                                  <select
-                                    value={lane.status}
-                                    onChange={e => {
-                                      const updated = [...lanes];
-                                      updated[idx].status = e.target.value;
-                                      if (e.target.value !== 'OK') {
-                                        updated[idx].distanceStr = '';
-                                      }
-                                      setLanes(updated);
-                                    }}
-                                    className={`w-full p-1.5 rounded-lg border text-xs font-semibold ${
-                                      lane.status === 'OK'
-                                        ? 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
-                                        : 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold'
-                                    }`}
-                                  >
-                                    <option value="OK">OK</option>
-                                    <option value="FOUL">FOUL</option>
-                                    <option value="NM">NM (No Mark)</option>
-                                    <option value="DSQ">DSQ (Disqualified)</option>
-                                    <option value="DNS">DNS</option>
-                                    <option value="DNF">DNF</option>
-                                  </select>
-                                </td>
-                                <td className="py-2 px-2 text-center align-top pt-2.5">
-                                  <div className="flex flex-col items-center">
-                                    <span className={`px-2 py-0.5 rounded-full text-[10px] border ${badge.bgClass}`}>
-                                      {badge.label}
-                                    </span>
-                                    {badge.pointsText && (
-                                      <span className="text-[10px] text-gray-500 dark:text-gray-400 font-bold mt-0.5">
-                                        {badge.pointsText}
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="py-2 px-1 text-center align-top pt-3">
-                                  {lanes.length > 2 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveLane(idx)}
-                                      className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors"
-                                      title="Remove Competitor"
-                                    >
-                                      <Trash2 size={13} />
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="flex justify-between items-center pt-1">
-                      <button
-                        type="button"
-                        onClick={handleAddLane}
-                        className="px-2.5 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
-                      >
-                        <Plus size={14} /> Add Competitor
-                      </button>
-                      <span className="text-[11px] text-gray-400">
-                        {lanes.filter(l => l.distanceStr && parseFloat(l.distanceStr) > 0).length} of {lanes.length} marks recorded
+              return (
+                <>
+                  {/* Event Type & Points Scale Indicator */}
+                  <div className="flex items-center gap-2 mb-3">
+                    {isModalRelay ? (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                        🤝 Relay Event · Relay Points Scale Applied
                       </span>
-                    </div>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 border border-gray-200 dark:border-gray-700">
+                        🏃 Individual Event · Standard Points Scale Applied
+                      </span>
+                    )}
                   </div>
-                ) : entryMode === 'by_time' ? (
-                  /* BY TIME MODE */
-                  <div className="space-y-3">
-                    <div className="p-3 bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-900/40 rounded-xl text-xs flex items-start gap-2 text-blue-800 dark:text-blue-300">
-                      <Clock size={16} className="shrink-0 mt-0.5 text-blue-500" />
-                      <div>
-                        <p className="font-bold">Stopwatch-Style Entry (mm:ss.ss)</p>
-                        <p className="text-[11px] opacity-80 mt-0.5 leading-relaxed">
-                          Digits type right-to-left automatically. Placements, skip-ranks, dead heats (e.g. T-1st), and points update live.
-                        </p>
+
+                  {!modalPointsAllocation ? (
+                    <div className="space-y-4 mt-2">
+                      <div className="p-3.5 bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-400 rounded-xl text-xs leading-relaxed animate-pulse">
+                        <strong>Points Allocation Not Configured:</strong> The workspace administrator has not configured the points allocation and positions yet. Please configure it in <strong>Settings</strong> before logging event results.
+                      </div>
+                      <div className="flex justify-end pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsResultModalOpen(false)}
+                          className="px-4 py-2 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-lg font-medium text-xs transition-colors cursor-pointer"
+                        >
+                          Close
+                        </button>
                       </div>
                     </div>
+                  ) : (
+                    <form onSubmit={handleSaveResults} className="space-y-4">
+                      {entryMode === 'by_distance' ? (
+                        /* BY DISTANCE / HEIGHT MODE */
+                        <div className="space-y-3">
+                          <div className="p-3 bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 rounded-xl text-xs flex items-start gap-2 text-emerald-800 dark:text-emerald-300">
+                            <Ruler size={16} className="shrink-0 mt-0.5 text-emerald-500" />
+                            <div>
+                              <p className="font-bold">Distance / Height Entry (meters e.g. 6.45m or 1.85m)</p>
+                              <p className="text-[11px] opacity-80 mt-0.5 leading-relaxed">
+                                Highest measurement wins 1st place! Placements, ties (e.g. T-1st), and points table update live. Mark fouls as FOUL or NM (No Mark).
+                              </p>
+                            </div>
+                          </div>
 
-                    <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800">
-                      <table className="w-full text-xs">
-                        <thead className="bg-gray-50/90 dark:bg-gray-800/50 border-b border-gray-200 dark:border-gray-800 text-gray-500 font-semibold">
-                          <tr>
-                            <th className="py-2 px-2 text-left w-12">Lane</th>
-                            <th className="py-2 px-2 text-left w-48">Team</th>
-                            <th className="py-2 px-2 text-left min-w-[200px]">Athlete / Swimmer (Optional)</th>
-                            <th className="py-2 px-2 text-center w-32">Time (mm:ss.ss)</th>
-                            <th className="py-2 px-2 text-center w-32">Status</th>
-                            <th className="py-2 px-2 text-center w-24">Rank &amp; Pts</th>
-                            <th className="py-2 px-1 text-center w-7"></th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-100 dark:divide-gray-800 bg-white dark:bg-gray-900">
-                          {computeTimePlacements(lanes, settings?.points_allocation).map((lane, idx) => {
-                            const badge = getPlacementBadge(lane.placement, lane.tied, lane.status, lane.points);
-                            return (
-                              <tr key={idx} className="hover:bg-gray-50/60 dark:hover:bg-gray-800/30 transition-colors">
-                                <td className="py-2 px-2 font-bold text-gray-500 align-top pt-3">
-                                  <span className="w-6 h-6 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-mono">
-                                    L{lane.laneNumber}
-                                  </span>
-                                </td>
-                                <td className="py-2 px-2 align-top pt-2.5">
-                                  <select
-                                    value={lane.teamId}
-                                    onChange={e => {
-                                      const updated = [...lanes];
-                                      updated[idx].teamId = e.target.value;
-                                      setLanes(updated);
-                                    }}
-                                    className="w-full p-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs"
-                                  >
-                                    <option value="">-- Unassigned --</option>
-                                    {teams?.map(t => (
-                                      <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
-                                    ))}
-                                  </select>
-                                </td>
-                                <td className="py-2 px-2 align-top pt-2.5">
-                                  <div className="relative">
-                                    <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                                    <input
-                                      type="text"
-                                      placeholder="Athlete / Swimmer (Optional)"
-                                      value={lane.athleteName || ''}
-                                      onChange={e => {
-                                        const updated = [...lanes];
-                                        updated[idx].athleteName = e.target.value;
-                                        setLanes(updated);
-                                      }}
-                                      className="w-full pl-7 pr-2 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
-                                    />
-                                  </div>
-                                  {['DSQ', 'DQ', 'FS'].includes(lane.status) && (
-                                    <div className="mt-1.5 flex flex-col gap-1">
-                                      <input
-                                        type="text"
-                                        placeholder="Infraction reason / rule (e.g. Turn Touch SW 7.6)"
-                                        value={lane.notes || ''}
-                                        onChange={e => {
-                                          const updated = [...lanes];
-                                          updated[idx].notes = e.target.value;
-                                          setLanes(updated);
-                                        }}
-                                        className="w-full px-2 py-1 bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 rounded text-[11px] text-rose-700 dark:text-rose-300 placeholder:text-rose-400"
-                                      />
-                                      <div className="flex flex-wrap gap-1">
-                                        {[
-                                          'False Start (SW 4.4)',
-                                          'Turn Touch (SW 7.6)',
-                                          'Past 15m (SW 5.3)',
-                                          'Stroke Infraction',
-                                          'Early Takeover'
-                                        ].map(chip => (
-                                          <button
-                                            key={chip}
-                                            type="button"
-                                            onClick={() => {
+                          <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800">
+                            <table className="w-full text-xs">
+                              <thead className="bg-gray-50/90 dark:bg-gray-800/50 border-b border-gray-200 dark:border-gray-800 text-gray-500 font-semibold">
+                                <tr>
+                                  <th className="py-2 px-2 text-left w-12">Pos</th>
+                                  <th className="py-2 px-2 text-left w-48">Team</th>
+                                  <th className="py-2 px-2 text-left min-w-[180px]">Athlete (Optional)</th>
+                                  <th className="py-2 px-2 text-center w-32">Distance / Height (m)</th>
+                                  <th className="py-2 px-2 text-center w-28">Status</th>
+                                  <th className="py-2 px-2 text-center w-24">Rank &amp; Pts</th>
+                                  <th className="py-2 px-1 text-center w-7"></th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-100 dark:divide-gray-800 bg-white dark:bg-gray-900">
+                                {computeDistancePlacements(lanes, modalPointsAllocation).map((lane, idx) => {
+                                  const badge = getPlacementBadge(lane.placement, lane.tied, lane.status, lane.points);
+                                  return (
+                                    <tr key={idx} className="hover:bg-gray-50/60 dark:hover:bg-gray-800/30 transition-colors">
+                                      <td className="py-2 px-2 font-bold text-gray-500 align-top pt-3">
+                                        <span className="w-6 h-6 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-mono">
+                                          P{lane.laneNumber}
+                                        </span>
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <select
+                                          value={lane.teamId}
+                                          onChange={e => {
+                                            const updated = [...lanes];
+                                            updated[idx].teamId = e.target.value;
+                                            setLanes(updated);
+                                          }}
+                                          className="w-full p-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs"
+                                        >
+                                          <option value="">-- Unassigned --</option>
+                                          {teams?.map(t => (
+                                            <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
+                                          ))}
+                                        </select>
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <div className="relative">
+                                          <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                                          <input
+                                            type="text"
+                                            placeholder="Athlete Name (Optional)"
+                                            value={lane.athleteName || ''}
+                                            onChange={e => {
                                               const updated = [...lanes];
-                                              updated[idx].notes = chip;
+                                              updated[idx].athleteName = e.target.value;
                                               setLanes(updated);
                                             }}
-                                            className="text-[9px] px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/40 text-rose-800 dark:text-rose-300 hover:bg-rose-200 transition-colors cursor-pointer"
+                                            className="w-full pl-7 pr-2 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
+                                          />
+                                        </div>
+                                        {['FOUL', 'DQ', 'DSQ'].includes(lane.status) && (
+                                          <div className="mt-1 flex flex-col gap-1">
+                                            <input
+                                              type="text"
+                                              placeholder="Foul/infraction note (optional)"
+                                              value={lane.notes || ''}
+                                              onChange={e => {
+                                                const updated = [...lanes];
+                                                updated[idx].notes = e.target.value;
+                                                setLanes(updated);
+                                              }}
+                                              className="w-full px-2 py-1 bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 rounded text-[11px] text-rose-700 dark:text-rose-300 placeholder:text-rose-400"
+                                            />
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <DistanceInput
+                                          value={lane.distanceStr}
+                                          disabled={!['OK'].includes(lane.status)}
+                                          onChange={newDist => {
+                                            const updated = [...lanes];
+                                            updated[idx].distanceStr = newDist;
+                                            setLanes(updated);
+                                          }}
+                                        />
+                                      </td>
+                                      <td className="py-2 px-2 text-center align-top pt-2.5">
+                                        <select
+                                          value={lane.status}
+                                          onChange={e => {
+                                            const updated = [...lanes];
+                                            updated[idx].status = e.target.value;
+                                            if (e.target.value !== 'OK') {
+                                              updated[idx].distanceStr = '';
+                                            }
+                                            setLanes(updated);
+                                          }}
+                                          className={`w-full p-1.5 rounded-lg border text-xs font-semibold ${lane.status === 'OK'
+                                              ? 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                                              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold'
+                                            }`}
+                                        >
+                                          <option value="OK">OK</option>
+                                          <option value="FOUL">FOUL</option>
+                                          <option value="NM">NM (No Mark)</option>
+                                          <option value="DSQ">DSQ (Disqualified)</option>
+                                          <option value="DNS">DNS</option>
+                                          <option value="DNF">DNF</option>
+                                        </select>
+                                      </td>
+                                      <td className="py-2 px-2 text-center align-top pt-2.5">
+                                        <div className="flex flex-col items-center">
+                                          <span className={`px-2 py-0.5 rounded-full text-[10px] border ${badge.bgClass}`}>
+                                            {badge.label}
+                                          </span>
+                                          {badge.pointsText && (
+                                            <span className="text-[10px] text-gray-500 dark:text-gray-400 font-bold mt-0.5">
+                                              {badge.pointsText}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-1 text-center align-top pt-3">
+                                        {lanes.length > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveLane(idx)}
+                                            className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors"
+                                            title="Remove Competitor"
                                           >
-                                            {chip}
+                                            <Trash2 size={13} />
                                           </button>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  )}
-                                </td>
-                                <td className="py-2 px-2 align-top pt-2.5">
-                                  <StopwatchTimeInput
-                                    value={lane.rawBuffer}
-                                    disabled={['DNS', 'DNF'].includes(lane.status)}
-                                    onChange={newBuffer => {
-                                      const updated = [...lanes];
-                                      updated[idx].rawBuffer = newBuffer;
-                                      setLanes(updated);
-                                    }}
-                                  />
-                                </td>
-                                <td className="py-2 px-2 text-center align-top pt-2.5">
-                                  <select
-                                    value={lane.status}
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="flex justify-between items-center pt-1">
+                            <button
+                              type="button"
+                              onClick={handleAddLane}
+                              className="px-2.5 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                            >
+                              <Plus size={14} /> Add Competitor
+                            </button>
+                            <span className="text-[11px] text-gray-400">
+                              {lanes.filter(l => l.distanceStr && parseFloat(l.distanceStr) > 0).length} of {lanes.length} marks recorded
+                            </span>
+                          </div>
+                        </div>
+                      ) : entryMode === 'by_time' ? (
+                        /* BY TIME MODE */
+                        <div className="space-y-3">
+                          <div className="p-3 bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-900/40 rounded-xl text-xs flex items-start gap-2 text-blue-800 dark:text-blue-300">
+                            <Clock size={16} className="shrink-0 mt-0.5 text-blue-500" />
+                            <div>
+                              <p className="font-bold">Stopwatch-Style Entry (mm:ss.ss)</p>
+                              <p className="text-[11px] opacity-80 mt-0.5 leading-relaxed">
+                                Digits type right-to-left automatically. Placements, skip-ranks, dead heats (e.g. T-1st), and points update live.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800">
+                            <table className="w-full text-xs">
+                              <thead className="bg-gray-50/90 dark:bg-gray-800/50 border-b border-gray-200 dark:border-gray-800 text-gray-500 font-semibold">
+                                <tr>
+                                  <th className="py-2 px-2 text-left w-12">Lane</th>
+                                  <th className="py-2 px-2 text-left w-48">Team</th>
+                                  <th className="py-2 px-2 text-left min-w-[200px]">Athlete / Swimmer (Optional)</th>
+                                  <th className="py-2 px-2 text-center w-32">Time (mm:ss.ss)</th>
+                                  <th className="py-2 px-2 text-center w-32">Status</th>
+                                  <th className="py-2 px-2 text-center w-24">Rank &amp; Pts</th>
+                                  <th className="py-2 px-1 text-center w-7"></th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-100 dark:divide-gray-800 bg-white dark:bg-gray-900">
+                                {computeTimePlacements(lanes, modalPointsAllocation).map((lane, idx) => {
+                                  const badge = getPlacementBadge(lane.placement, lane.tied, lane.status, lane.points);
+                                  return (
+                                    <tr key={idx} className="hover:bg-gray-50/60 dark:hover:bg-gray-800/30 transition-colors">
+                                      <td className="py-2 px-2 font-bold text-gray-500 align-top pt-3">
+                                        <span className="w-6 h-6 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-mono">
+                                          L{lane.laneNumber}
+                                        </span>
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <select
+                                          value={lane.teamId}
+                                          onChange={e => {
+                                            const updated = [...lanes];
+                                            updated[idx].teamId = e.target.value;
+                                            setLanes(updated);
+                                          }}
+                                          className="w-full p-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs"
+                                        >
+                                          <option value="">-- Unassigned --</option>
+                                          {teams?.map(t => (
+                                            <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
+                                          ))}
+                                        </select>
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <div className="relative">
+                                          <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                                          <input
+                                            type="text"
+                                            placeholder="Athlete / Swimmer (Optional)"
+                                            value={lane.athleteName || ''}
+                                            onChange={e => {
+                                              const updated = [...lanes];
+                                              updated[idx].athleteName = e.target.value;
+                                              setLanes(updated);
+                                            }}
+                                            className="w-full pl-7 pr-2 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
+                                          />
+                                        </div>
+                                        {['DSQ', 'DQ', 'FS'].includes(lane.status) && (
+                                          <div className="mt-1.5 flex flex-col gap-1">
+                                            <input
+                                              type="text"
+                                              placeholder="Infraction reason / rule (e.g. Turn Touch SW 7.6)"
+                                              value={lane.notes || ''}
+                                              onChange={e => {
+                                                const updated = [...lanes];
+                                                updated[idx].notes = e.target.value;
+                                                setLanes(updated);
+                                              }}
+                                              className="w-full px-2 py-1 bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 rounded text-[11px] text-rose-700 dark:text-rose-300 placeholder:text-rose-400"
+                                            />
+                                            <div className="flex flex-wrap gap-1">
+                                              {[
+                                                'False Start (SW 4.4)',
+                                                'Turn Touch (SW 7.6)',
+                                                'Past 15m (SW 5.3)',
+                                                'Stroke Infraction',
+                                                'Early Takeover'
+                                              ].map(chip => (
+                                                <button
+                                                  key={chip}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const updated = [...lanes];
+                                                    updated[idx].notes = chip;
+                                                    setLanes(updated);
+                                                  }}
+                                                  className="text-[9px] px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/40 text-rose-800 dark:text-rose-300 hover:bg-rose-200 transition-colors cursor-pointer"
+                                                >
+                                                  {chip}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <StopwatchTimeInput
+                                          value={lane.rawBuffer}
+                                          disabled={['DNS', 'DNF'].includes(lane.status)}
+                                          onChange={newBuffer => {
+                                            const updated = [...lanes];
+                                            updated[idx].rawBuffer = newBuffer;
+                                            setLanes(updated);
+                                          }}
+                                        />
+                                      </td>
+                                      <td className="py-2 px-2 text-center align-top pt-2.5">
+                                        <select
+                                          value={lane.status}
+                                          onChange={e => {
+                                            const updated = [...lanes];
+                                            const newStatus = e.target.value;
+                                            updated[idx].status = newStatus;
+                                            if (newStatus === 'FS' && !updated[idx].notes) {
+                                              updated[idx].notes = 'False Start (SW 4.4)';
+                                            }
+                                            if (['DNS', 'DNF'].includes(newStatus)) {
+                                              updated[idx].rawBuffer = '';
+                                            }
+                                            setLanes(updated);
+                                          }}
+                                          className={`w-full p-1.5 rounded-lg border text-xs font-semibold ${lane.status === 'OK'
+                                              ? 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                                              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold'
+                                            }`}
+                                        >
+                                          <option value="OK">OK</option>
+                                          <option value="DSQ">DSQ (Disqualified)</option>
+                                          <option value="FS">FS (False Start)</option>
+                                          <option value="DNF">DNF (Did Not Finish)</option>
+                                          <option value="DNS">DNS (Did Not Start)</option>
+                                        </select>
+                                      </td>
+                                      <td className="py-2 px-2 text-center align-top pt-2.5">
+                                        <div className="flex flex-col items-center">
+                                          <span className={`px-2 py-0.5 rounded-full text-[10px] border ${badge.bgClass}`}>
+                                            {badge.label}
+                                          </span>
+                                          {badge.pointsText && (
+                                            <span className="text-[10px] text-gray-500 dark:text-gray-400 font-bold mt-0.5">
+                                              {badge.pointsText}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-1 text-center align-top pt-3">
+                                        {lanes.length > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveLane(idx)}
+                                            className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors"
+                                            title="Remove Lane"
+                                          >
+                                            <Trash2 size={13} />
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="flex justify-between items-center pt-1">
+                            <button
+                              type="button"
+                              onClick={handleAddLane}
+                              className="px-2.5 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                            >
+                              <Plus size={14} /> Add Lane
+                            </button>
+                            <span className="text-[11px] text-gray-400">
+                              {lanes.filter(l => l.rawBuffer && l.rawBuffer.length > 0).length} of {lanes.length} lanes timed
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        /* MANUAL MODE */
+                        <div className="space-y-3">
+                          {placements.map((p, idx) => {
+                            const num = idx + 1;
+                            const placeLabel = getPlacementLabel(num, modalPointsAllocation);
+                            const isField = isFieldEventName(selectedEventForResults?.name);
+                            return (
+                              <div key={num} className="grid grid-cols-1 md:grid-cols-4 gap-2 items-center text-xs">
+                                <label className="font-bold text-gray-500 uppercase">{placeLabel}</label>
+                                <select
+                                  required={num === 1}
+                                  value={p.teamId}
+                                  onChange={e => {
+                                    const updated = [...placements];
+                                    updated[idx].teamId = e.target.value;
+                                    setPlacements(updated);
+                                  }}
+                                  className="p-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100"
+                                >
+                                  <option value="">-- Select Team --</option>
+                                  {teams?.map(t => (
+                                    <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
+                                  ))}
+                                </select>
+                                <div className="relative">
+                                  <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                                  <input
+                                    type="text"
+                                    placeholder="Athlete / Swimmer (Optional)"
+                                    value={p.athleteName || ''}
                                     onChange={e => {
-                                      const updated = [...lanes];
-                                      const newStatus = e.target.value;
-                                      updated[idx].status = newStatus;
-                                      if (newStatus === 'FS' && !updated[idx].notes) {
-                                        updated[idx].notes = 'False Start (SW 4.4)';
-                                      }
-                                      if (['DNS', 'DNF'].includes(newStatus)) {
-                                        updated[idx].rawBuffer = '';
-                                      }
-                                      setLanes(updated);
+                                      const updated = [...placements];
+                                      updated[idx].athleteName = e.target.value;
+                                      setPlacements(updated);
                                     }}
-                                    className={`w-full p-1.5 rounded-lg border text-xs font-semibold ${
-                                      lane.status === 'OK'
-                                        ? 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
-                                        : 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold'
-                                    }`}
-                                  >
-                                    <option value="OK">OK</option>
-                                    <option value="DSQ">DSQ (Disqualified)</option>
-                                    <option value="FS">FS (False Start)</option>
-                                    <option value="DNF">DNF (Did Not Finish)</option>
-                                    <option value="DNS">DNS (Did Not Start)</option>
-                                  </select>
-                                </td>
-                                <td className="py-2 px-2 text-center align-top pt-2.5">
-                                  <div className="flex flex-col items-center">
-                                    <span className={`px-2 py-0.5 rounded-full text-[10px] border ${badge.bgClass}`}>
-                                      {badge.label}
-                                    </span>
-                                    {badge.pointsText && (
-                                      <span className="text-[10px] text-gray-500 dark:text-gray-400 font-bold mt-0.5">
-                                        {badge.pointsText}
-                                      </span>
-                                    )}
+                                    className="w-full pl-7 pr-2 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
+                                  />
+                                </div>
+                                {isField ? (
+                                  <div className="relative flex items-center">
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      placeholder="Distance (e.g. 6.45)"
+                                      value={p.distanceM || ''}
+                                      onChange={e => {
+                                        const updated = [...placements];
+                                        updated[idx].distanceM = e.target.value;
+                                        setPlacements(updated);
+                                      }}
+                                      className="w-full p-2 pr-6 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 font-mono text-xs"
+                                    />
+                                    <span className="absolute right-2 text-[10px] font-bold text-gray-400">m</span>
                                   </div>
-                                </td>
-                                <td className="py-2 px-1 text-center align-top pt-3">
-                                  {lanes.length > 2 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveLane(idx)}
-                                      className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors"
-                                      title="Remove Lane"
-                                    >
-                                      <Trash2 size={13} />
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    step="0.001"
+                                    min="0"
+                                    placeholder="Time sec (optional)"
+                                    value={p.timeSec}
+                                    onChange={e => {
+                                      const updated = [...placements];
+                                      updated[idx].timeSec = e.target.value;
+                                      setPlacements(updated);
+                                    }}
+                                    className="p-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 font-mono text-xs"
+                                  />
+                                )}
+                              </div>
                             );
                           })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="flex justify-between items-center pt-1">
-                      <button
-                        type="button"
-                        onClick={handleAddLane}
-                        className="px-2.5 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
-                      >
-                        <Plus size={14} /> Add Lane
-                      </button>
-                      <span className="text-[11px] text-gray-400">
-                        {lanes.filter(l => l.rawBuffer && l.rawBuffer.length > 0).length} of {lanes.length} lanes timed
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  /* MANUAL MODE */
-                  <div className="space-y-3">
-                    {placements.map((p, idx) => {
-                      const num = idx + 1;
-                      const placeLabel = getPlacementLabel(num, settings?.points_allocation);
-                      const isField = isFieldEventName(selectedEventForResults?.name);
-                      return (
-                        <div key={num} className="grid grid-cols-1 md:grid-cols-4 gap-2 items-center text-xs">
-                          <label className="font-bold text-gray-500 uppercase">{placeLabel}</label>
-                          <select
-                            required={num === 1}
-                            value={p.teamId}
-                            onChange={e => {
-                              const updated = [...placements];
-                              updated[idx].teamId = e.target.value;
-                              setPlacements(updated);
-                            }}
-                            className="p-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100"
-                          >
-                            <option value="">-- Select Team --</option>
-                            {teams?.map(t => (
-                              <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
-                            ))}
-                          </select>
-                          <div className="relative">
-                            <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                            <input
-                              type="text"
-                              placeholder="Athlete / Swimmer (Optional)"
-                              value={p.athleteName || ''}
-                              onChange={e => {
-                                const updated = [...placements];
-                                updated[idx].athleteName = e.target.value;
-                                setPlacements(updated);
-                              }}
-                              className="w-full pl-7 pr-2 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
-                            />
-                          </div>
-                          {isField ? (
-                            <div className="relative flex items-center">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                placeholder="Distance (e.g. 6.45)"
-                                value={p.distanceM || ''}
-                                onChange={e => {
-                                  const updated = [...placements];
-                                  updated[idx].distanceM = e.target.value;
-                                  setPlacements(updated);
-                                }}
-                                className="w-full p-2 pr-6 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 font-mono text-xs"
-                              />
-                              <span className="absolute right-2 text-[10px] font-bold text-gray-400">m</span>
-                            </div>
-                          ) : (
-                            <input
-                              type="number"
-                              step="0.001"
-                              min="0"
-                              placeholder="Time sec (optional)"
-                              value={p.timeSec}
-                              onChange={e => {
-                                const updated = [...placements];
-                                updated[idx].timeSec = e.target.value;
-                                setPlacements(updated);
-                              }}
-                              className="p-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 font-mono text-xs"
-                            />
-                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      )}
 
-                <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-gray-800">
-                  <button
-                    type="button"
-                    onClick={() => setIsResultModalOpen(false)}
-                    className="px-4 py-2 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-lg font-medium text-xs transition-colors"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={saveResults.isLoading}
-                    className="px-4 py-2 bg-gray-900 hover:bg-gray-800 dark:bg-white dark:hover:bg-gray-100 text-white dark:text-gray-900 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-colors"
-                  >
-                    <Award size={14} />
-                    Save Results
-                  </button>
-                </div>
-              </form>
-            )}
+                      <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-gray-800">
+                        <button
+                          type="button"
+                          onClick={() => setIsResultModalOpen(false)}
+                          className="px-4 py-2 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-lg font-medium text-xs transition-colors"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={saveResults.isLoading}
+                          className="px-4 py-2 bg-gray-900 hover:bg-gray-800 dark:bg-white dark:hover:bg-gray-100 text-white dark:text-gray-900 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-colors"
+                        >
+                          <Award size={14} />
+                          Save Results
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

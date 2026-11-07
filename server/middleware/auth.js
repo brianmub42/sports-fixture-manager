@@ -13,6 +13,12 @@ export async function authMiddleware(req, res, next) {
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, JWT_SECRET);
 
+    // Identity & workspace-switching routes validate the JWT globally and enforce target permissions inside the route
+    if (req.baseUrl === '/api/auth' && (req.path === '/me' || req.path === '/switch-tournament')) {
+      req.user = decoded;
+      return next();
+    }
+
     // Cross-tenant verification: Superadmins bypass workspace boundaries
     if (decoded.role === 'superadmin') {
       req.user = decoded;
@@ -35,10 +41,14 @@ export async function authMiddleware(req, res, next) {
       return next();
     }
 
-    // Multi-tenant Organization Membership Check: User assigned to this workspace in organization_users
+    // Multi-tenant Organization Membership Check: User assigned to this workspace in organization_users or users.organization_id
     if (req.orgId && decoded.id) {
       const orgUserRes = await query(
-        'SELECT role FROM organization_users WHERE organization_id = $1 AND user_id = $2',
+        `SELECT COALESCE(ou.role, u.role) as role
+         FROM users u
+         LEFT JOIN organization_users ou ON ou.user_id = u.id AND ou.organization_id = $1
+         WHERE u.id = $2 AND (ou.organization_id = $1 OR u.organization_id = $1)
+         LIMIT 1`,
         [req.orgId, decoded.id]
       );
       if (orgUserRes.rows.length > 0) {

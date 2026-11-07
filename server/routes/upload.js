@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import multer from 'multer';
 import xlsx from 'xlsx';
+import path from 'path';
+import crypto from 'crypto';
 import { query } from '../db.js';
 import { authMiddleware, requireAdmin, requireMediaOrAdmin } from '../middleware/auth.js';
 import { sendPopUploadNotification } from '../lib/email.js';
@@ -9,7 +11,23 @@ import { parseSafeLocalDate } from '../lib/scheduler.js';
 import { checkStorageQuota } from '../middleware/quota.js';
 
 const router = Router();
-const upload = multer({ dest: 'uploads/' });
+
+// Configure multer storage with original extension preservation for video & image streaming
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, 'uploads/');
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const unique = crypto.randomBytes(16).toString('hex');
+    cb(null, `${unique}${ext}`);
+  }
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 100 * 1024 * 1024 } // 100MB limit for video/media clips
+});
 
 // POST /api/upload/fixtures
 router.post('/fixtures', authMiddleware, upload.single('file'), async (req, res) => {
@@ -146,9 +164,10 @@ router.post('/fixtures', authMiddleware, upload.single('file'), async (req, res)
           const effectiveCategory = categoryVal || round || (sportProfile.discipline === 'pool' ? 'Heat 1' : 'Heat / Final');
           const effectiveDuration = durationVal || sportProfile.default_duration || 15;
           // Insert into athletics_events
+          const isRelay = Boolean(/relay|4x[0-9]+/i.test(effectiveEventName));
           await query(`
-            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'upcoming')
+            INSERT INTO athletics_events (organization_id, sport_id, venue_id, name, category, scheduled_at, duration_minutes, status, is_relay)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'upcoming', $8)
             ON CONFLICT DO NOTHING
           `, [
             req.orgId,
@@ -157,7 +176,8 @@ router.post('/fixtures', authMiddleware, upload.single('file'), async (req, res)
             effectiveEventName, // Dynamic event name from file
             effectiveCategory, // Dynamic category/round from file or sport defaults
             scheduledDate,
-            effectiveDuration // Dynamic duration from file or sport defaults
+            effectiveDuration, // Dynamic duration from file or sport defaults
+            isRelay
           ]);
         } else {
           // Look up or auto-create Team A

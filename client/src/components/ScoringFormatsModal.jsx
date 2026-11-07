@@ -119,6 +119,46 @@ export const SCORING_FORMATS = [
     requirement: 'Configure the positions points matrix in Settings for full automatic leaderboard scoring.'
   },
   {
+    key: 'sets_games',
+    title: 'Tennis — Sets & Games Scoring',
+    category: 'team',
+    badge: 'Sets, Games & Tiebreaks',
+    badgeColor: 'bg-lime-100 text-lime-800 dark:bg-lime-950/40 dark:text-lime-300 border-lime-200 dark:border-lime-800',
+    icon: Award,
+    iconColor: 'text-lime-600 dark:text-lime-400',
+    borderColor: 'hover:border-lime-500/50',
+    sports: ['Tennis', 'Table Tennis', 'Badminton', 'Squash', 'Padel', 'Volleyball'],
+    summary: 'Authentic court-level scoring by Sets & Games (Best of 3 or 5 sets), optional tiebreak points, live 0-15-30-40-AD game tracker, plus Retirement and Walkover support.',
+    howItWorks: [
+      'Scorekeepers enter game scores per set (e.g. 6-4, 3-6, 7-6) or tap live court points (15-30-40-AD).',
+      'Optional tiebreak score entry on 7-6 sets and 10-point match tiebreaks.',
+      'Handles mid-match Retirements and Walkovers cleanly with official match winner assignment.'
+    ],
+    pointsFormula: 'Win: 2 pts · Loss: 0 pts (customizable in Settings)',
+    standingsRank: 'Sorted by Points → Matches Won → Sets Differential (SW - SL) → Games Differential (GW - GL).',
+    requirement: 'Auto-activated whenever Tennis or a racquet/set discipline is selected.'
+  },
+  {
+    key: 'cricket_runs',
+    title: 'Cricket — Runs, Wickets, Overs & ICC NRR',
+    category: 'team',
+    badge: 'Runs/Wickets & Net Run Rate',
+    badgeColor: 'bg-sky-100 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+    icon: Sparkles,
+    iconColor: 'text-sky-600 dark:text-sky-400',
+    borderColor: 'hover:border-sky-500/50',
+    sports: ['T20 Cricket', 'T10 Cricket', '6-a-Side / Super 8', '50-Over ODI'],
+    summary: 'Full innings scoring with Runs, Wickets, Overs.Balls (0–5 legal balls per over), live Target & Required Run Rate (RRR), Super Over resolution, and official ICC Net Run Rate.',
+    howItWorks: [
+      'Scorekeepers log innings totals directly (e.g. 148/6 in 20.0 ov) or tap ball-by-ball deliveries (+0, +1, +2, +4, +6, Wd, NB, Wicket).',
+      'ICC All-Out Rule enforced automatically: a team bowled all out is charged its full quota of overs in NRR.',
+      'Supports Tied matches, Super Over winners, and Abandoned / No Result point sharing.'
+    ],
+    pointsFormula: 'Win: 2 pts · Tie / No Result: 1 pt · Loss: 0 pts (customizable in Settings)',
+    standingsRank: 'Sorted by Points → Wins → Net Run Rate (NRR = Runs/Ov For − Runs/Ov Against) → Total Runs.',
+    requirement: 'Auto-activated whenever Cricket (T20, T10, Super 8, ODI) is selected.'
+  },
+  {
     key: 'points',
     title: 'Points-Based (Generic / Custom)',
     category: 'team',

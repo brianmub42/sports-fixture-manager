@@ -1,16 +1,18 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { athleticsApi } from '../api.js';
+import { athleticsApi, getResolvedOrgSlug } from '../api.js';
 
 export function useAthleticsEvents() {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['athleticsEvents'],
+    queryKey: ['athleticsEvents', orgSlug],
     queryFn: () => athleticsApi.getEvents().then(r => r.data),
   });
 }
 
 export function useAthleticsSports() {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['athleticsSports'],
+    queryKey: ['athleticsSports', orgSlug],
     queryFn: () => athleticsApi.getSports().then(r => r.data),
   });
 }

@@ -9,8 +9,8 @@ const DISCIPLINE_KEYWORDS = {
   track: ['track', 'sprint', '100m', '200m', '400m', '800m', '1500m', '3000m', '5000m', 'hurdle', 'relay', 'steeplechase'],
   field: ['field', 'jump', 'high jump', 'long jump', 'triple jump', 'pole vault', 'shot put', 'shotput', 'discus', 'javelin', 'hammer throw', 'throw'],
   pitch: ['soccer', 'football', 'rugby', 'rugby 7s', 'rugby sevens', 'rugby 15s', 'hockey', 'field hockey', 'lacrosse'],
-  court: ['basketball', 'volleyball', 'tennis', 'table tennis', 'badminton', 'netball', 'squash', 'pickleball', 'handball', 'padel'],
-  oval: ['cricket', 't10', 't20', 'super 8', 'aussie rules', 'afl'],
+  court: ['basketball', 'volleyball', 'beach volleyball', 'tennis', 'table tennis', 'ping pong', 'badminton', 'netball', 'squash', 'pickleball', 'handball', 'padel'],
+  oval: ['cricket', 't10', 't20', 'super 8', '6-a-side', 'sixes', 'indoor cricket', 'odi', 'aussie rules', 'afl'],
   pool: ['swimming', 'aquatics', 'water polo', 'diving', 'freestyle', 'backstroke', 'breaststroke', 'butterfly']
 };
 
@@ -32,11 +32,13 @@ export const SCORING_PARADIGMS = {
     description: 'Match decided by sets won, with game-by-game breakdown and sets/games differentials.',
     defaultRules: {
       win_points: 2,
+      draw_points: 0,
       loss_points: 0,
       sets_to_win: 2,
       max_sets: 3,
       games_per_set: 6,
-      tiebreak_enabled: true
+      tiebreak_enabled: true,
+      match_tiebreak_points: 10
     }
   },
   bonus_points: {
@@ -58,12 +60,15 @@ export const SCORING_PARADIGMS = {
   cricket_runs: {
     system: 'cricket_runs',
     name: 'Cricket Runs, Wickets & Net Run Rate (NRR)',
-    description: 'Runs and wickets per over with Net Run Rate tiebreaker.',
+    description: 'Runs and wickets per over with ICC Net Run Rate tiebreaker.',
     defaultRules: {
       win_points: 2,
       tie_points: 1,
+      draw_points: 1,
+      no_result_points: 1,
       loss_points: 0,
-      default_overs: 6,
+      default_overs: 20,
+      max_wickets: 10,
       calculate_nrr: true
     }
   },
@@ -141,12 +146,31 @@ export function classifySport(sportName, existingRecord = null) {
   let scoring_type = 'points';
   let discipline = detectDiscipline(name);
 
-  if (lower.includes('tennis') || lower.includes('table tennis') || lower.includes('badminton')) {
+  if (
+    lower.includes('tennis') ||
+    lower.includes('table tennis') ||
+    lower.includes('ping pong') ||
+    lower.includes('badminton') ||
+    lower.includes('squash') ||
+    lower.includes('padel') ||
+    lower.includes('pickleball') ||
+    lower.includes('volleyball')
+  ) {
     scoring_system = 'sets_games';
+    discipline = 'court';
   } else if (lower.includes('rugby')) {
     scoring_system = 'bonus_points';
     discipline = 'pitch';
-  } else if (lower.includes('cricket') || lower.includes('t10') || lower.includes('t20')) {
+  } else if (
+    lower.includes('cricket') ||
+    lower.includes('t10') ||
+    lower.includes('t20') ||
+    lower.includes('super 8') ||
+    lower.includes('6-a-side') ||
+    lower.includes('sixes') ||
+    lower === 'odi' ||
+    lower.includes('odi ')
+  ) {
     scoring_system = 'cricket_runs';
     discipline = 'oval';
   } else if (lower.includes('athletics') || lower.includes('swimming') || lower.includes('aquatics') || lower.includes('cross country')) {
@@ -161,7 +185,29 @@ export function classifySport(sportName, existingRecord = null) {
     if (scoring_type === 'placement') scoring_system = 'placement';
   }
 
-  const defaultRules = SCORING_PARADIGMS[scoring_system]?.defaultRules || {};
+  const defaultRules = { ...(SCORING_PARADIGMS[scoring_system]?.defaultRules || {}) };
+  if (scoring_system === 'cricket_runs') {
+    if (lower.includes('t10')) defaultRules.default_overs = 10;
+    else if (lower.includes('6-a-side') || lower.includes('sixes')) {
+      defaultRules.default_overs = 6;
+      defaultRules.max_wickets = 5;
+    } else if (lower.includes('super 8') || lower.includes('indoor')) {
+      defaultRules.default_overs = 8;
+      defaultRules.max_wickets = 7;
+    } else if (lower === 'odi' || lower.includes('odi ') || lower.includes('50 over')) {
+      defaultRules.default_overs = 50;
+    } else if (lower.includes('15 over')) {
+      defaultRules.default_overs = 15;
+    }
+  } else if (scoring_system === 'sets_games') {
+    if (lower.includes('table tennis') || lower.includes('ping pong') || lower.includes('squash') || lower.includes('pickleball')) {
+      defaultRules.games_per_set = 11;
+    } else if (lower.includes('badminton')) {
+      defaultRules.games_per_set = 21;
+    } else if (lower.includes('volleyball')) {
+      defaultRules.games_per_set = 25;
+    }
+  }
   const mergedRules = { ...defaultRules, ...(existingRecord?.scoring_rules || {}) };
 
   return {
@@ -169,6 +215,8 @@ export function classifySport(sportName, existingRecord = null) {
     discipline,
     scoring_system,
     scoring_type,
+    win_points: mergedRules.win_points,
+    draw_points: mergedRules.draw_points,
     scoring_rules: mergedRules,
     default_duration: getDefaultDuration(name, discipline)
   };

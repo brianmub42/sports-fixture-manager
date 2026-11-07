@@ -4,6 +4,7 @@ import { useSettings, useUpdateSettings, useResetDatabase, useVenues, useCreateV
 import { Settings as SettingsIcon, Save, RefreshCw, AlertTriangle, ShieldAlert, Plus, Trash2, Star, ExternalLink, Users, MapPin, Award, Eye, EyeOff, CreditCard, Megaphone, HelpCircle, BookOpen, Trophy, HardDrive } from 'lucide-react';
 import ScoringFormatsModal from '../components/ScoringFormatsModal.jsx';
 import CreateTournamentModal from '../components/CreateTournamentModal.jsx';
+import { SPORT_DISCIPLINE_PRESETS, detectSportScoringSystem, getDefaultSportRules } from '../utils/sportScoringUtils.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useOrganization } from '../contexts/OrganizationContext.jsx';
 import { settingsApi, authApi, uploadApi, organizationsApi } from '../api.js';
@@ -64,9 +65,12 @@ export default function Settings() {
   const [newSponsor, setNewSponsor] = useState({ name: '', logoUrl: '', tag: '', website: '' });
 
   const [pointsAllocation, setPointsAllocation] = useState([]);
+  const [relayPointsAllocation, setRelayPointsAllocation] = useState([]);
+  const [pointsSubTab, setPointsSubTab] = useState('individual'); // 'individual' | 'relays'
   const [pointsSaving, setPointsSaving] = useState(false);
   const [pointsSuccess, setPointsSuccess] = useState(false);
   const [newPoint, setNewPoint] = useState({ position: '', points: '' });
+  const [newRelayPoint, setNewRelayPoint] = useState({ position: '', points: '' });
 
   // Billing & License State
   const [schoolName, setSchoolName] = useState('');
@@ -103,7 +107,7 @@ export default function Settings() {
   const [editForm, setEditForm] = useState({ name: '', email: '', password: '', role: 'scorekeeper' });
   const [showEditPassword, setShowEditPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
-  
+
   const createUserMutation = useMutation({
     mutationFn: (data) => authApi.createUser(data),
     onSuccess: () => {
@@ -181,17 +185,89 @@ export default function Settings() {
 
   // Sport Management State
   const { data: sports, isLoading: loadingSports } = useSports();
-  const [newSport, setNewSport] = useState({ name: '', scoring_type: 'points', win_points: 3, draw_points: 1 });
+  const [newSport, setNewSport] = useState({
+    name: '',
+    scoring_type: 'points',
+    scoring_system: 'standard_points',
+    scoring_rules: { win_points: 3, draw_points: 1, loss_points: 0 },
+    win_points: 3,
+    draw_points: 1,
+    system_manually_set: false
+  });
   const createSportMutation = useCreateSport();
   const deleteSportMutation = useDeleteSport();
+
+  const handleSportNameChange = (nameVal) => {
+    setNewSport((prev) => {
+      if (prev.system_manually_set) {
+        return { ...prev, name: nameVal };
+      }
+      const detectedSystem = detectSportScoringSystem(nameVal);
+      const rules = getDefaultSportRules(detectedSystem, nameVal);
+      const nextScoringType = detectedSystem === 'placement'
+        ? 'placement'
+        : (prev.scoring_type === 'placement' ? 'points' : prev.scoring_type);
+      const nextWin = rules.win_points ?? (detectedSystem === 'placement' ? 0 : 3);
+      const nextDraw = rules.tie_points ?? rules.draw_points ?? 0;
+      return {
+        ...prev,
+        name: nameVal,
+        scoring_type: nextScoringType,
+        scoring_system: detectedSystem,
+        scoring_rules: rules,
+        win_points: nextWin,
+        draw_points: nextDraw
+      };
+    });
+  };
+
+  const handleApplySportPreset = (preset) => {
+    setNewSport({
+      name: preset.name,
+      scoring_type: preset.scoring_type,
+      scoring_system: preset.scoring_system,
+      scoring_rules: { ...preset.scoring_rules },
+      win_points: preset.win_points,
+      draw_points: preset.draw_points,
+      system_manually_set: false
+    });
+  };
 
   const handleCreateSport = async (e) => {
     e.preventDefault();
     if (!newSport.name.trim()) return;
     try {
-      const sportName = newSport.name;
-      await createSportMutation.mutateAsync(newSport);
-      setNewSport({ name: '', scoring_type: 'points', win_points: 3, draw_points: 1 });
+      const sportName = newSport.name.trim();
+      const finalSystem = newSport.scoring_type === 'placement'
+        ? 'placement'
+        : (newSport.scoring_system || detectSportScoringSystem(sportName));
+      const finalRules = finalSystem === 'placement'
+        ? {}
+        : {
+          ...getDefaultSportRules(finalSystem, sportName),
+          ...(newSport.scoring_rules || {}),
+          win_points: newSport.win_points,
+          draw_points: newSport.draw_points,
+          ...(finalSystem === 'cricket_runs' ? { tie_points: newSport.draw_points } : {})
+        };
+
+      await createSportMutation.mutateAsync({
+        name: sportName,
+        scoring_type: newSport.scoring_type,
+        scoring_system: finalSystem,
+        scoring_rules: finalRules,
+        win_points: newSport.win_points,
+        draw_points: newSport.draw_points
+      });
+      setNewSport({
+        name: '',
+        scoring_type: 'points',
+        scoring_system: 'standard_points',
+        scoring_rules: { win_points: 3, draw_points: 1, loss_points: 0 },
+        win_points: 3,
+        draw_points: 1,
+        system_manually_set: false
+      });
       showToast(`Sport "${sportName}" added successfully!`, 'success');
     } catch (err) {
       alert('Failed to add sport: ' + (err.response?.data?.error || err.message));
@@ -640,18 +716,28 @@ export default function Settings() {
       } else {
         setPointsAllocation([]);
       }
+
+      if (settings.relay_points_allocation) {
+        const arr = Object.entries(settings.relay_points_allocation).map(([pos, pts]) => ({
+          position: parseInt(pos),
+          points: parseInt(pts)
+        })).sort((a, b) => a.position - b.position);
+        setRelayPointsAllocation(arr);
+      } else {
+        setRelayPointsAllocation([]);
+      }
       setSchoolName(settings.billing?.billing_school_name || settings.org_name || '');
       setBillingAddress(settings.billing?.billing_address || '');
       setContactPerson(settings.billing?.billing_contact_person || '');
       setContactNumber(settings.billing?.billing_contact_number || '');
-      
+
       const generatedInvNum = `INV-${(currentOrgSlug || 'kalife').toUpperCase()}-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${Math.floor(1000 + Math.random() * 9000)}`;
       setInvoiceNumber(generatedInvNum);
-      
+
       if (settings?.billing?.status === 'suspended') {
         setActiveTab('billing');
       }
-      
+
       isInitializedRef.current = true;
     }
   }, [settings]);
@@ -751,11 +837,10 @@ export default function Settings() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-205 whitespace-nowrap cursor-pointer ${
-                  isActive
+                className={`flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-205 whitespace-nowrap cursor-pointer ${isActive
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-md transform translate-x-0 md:translate-x-1'
                     : 'text-gray-500 dark:text-gray-400 hover:bg-gray-150/50 dark:hover:bg-gray-800/40'
-                }`}
+                  }`}
               >
                 <Icon size={16} className={isActive ? 'text-amber-500' : 'text-gray-400'} />
                 <span>{tab.name}</span>
@@ -943,11 +1028,11 @@ export default function Settings() {
                     sponsors.map((s, i) => (
                       <div key={i} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-800 relative group">
                         {s.logoUrl ? (
-                          <img 
-                            src={resolveUploadUrl(s.logoUrl)} 
-                            alt={s.name} 
-                            className="h-8 w-16 object-contain rounded" 
-                            onError={(e) => { e.target.style.display='none'; }} 
+                          <img
+                            src={resolveUploadUrl(s.logoUrl)}
+                            alt={s.name}
+                            className="h-8 w-16 object-contain rounded"
+                            onError={(e) => { e.target.style.display = 'none'; }}
                           />
                         ) : (
                           <div className="w-8 h-8 rounded-full bg-gradient-to-br from-yellow-400 to-orange-500 flex items-center justify-center shrink-0">
@@ -1011,10 +1096,10 @@ export default function Settings() {
                       <label className="block text-xs font-medium mb-1 text-gray-500 dark:text-gray-400">Logo Image</label>
                       {newSponsor.logoUrl ? (
                         <div className="flex items-center gap-2 p-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg relative">
-                          <img 
-                            src={resolveUploadUrl(newSponsor.logoUrl)} 
-                            alt="Preview" 
-                            className="h-8 w-16 object-contain rounded" 
+                          <img
+                            src={resolveUploadUrl(newSponsor.logoUrl)}
+                            alt="Preview"
+                            className="h-8 w-16 object-contain rounded"
                           />
                           <button
                             type="button"
@@ -1087,110 +1172,347 @@ export default function Settings() {
                 <h2 className="text-lg font-semibold">Points Allocation &amp; Positions</h2>
               </div>
               <p className="text-sm text-gray-500 dark:text-gray-400 mb-5">
-                Configure the points awarded to teams based on their position/placement in Athletics/Aquatics events, and the overall sport standings.
+                Configure the points awarded to teams based on their position/placement in Athletics and Swimming events. You can define separate point schedules for Individual events and Relay events.
               </p>
 
-              {pointsAllocation.length === 0 ? (
-                <div className="p-3.5 bg-amber-550/10 border border-amber-500/30 text-amber-800 dark:text-amber-400 rounded-xl text-sm mb-4 animate-pulse">
-                  <strong>Not Configured:</strong> No points allocation has been configured yet. Administrators must set this up from the onset.
-                </div>
-              ) : (
-                <div className="space-y-2 mb-5">
-                  {pointsAllocation.map((p, idx) => (
-                    <div key={p.position} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-800">
-                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center shrink-0">
-                        <span className="text-white text-xs font-bold font-mono">#{p.position}</span>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold">Position {p.position}</p>
-                        <p className="text-xs text-gray-400 flex items-center gap-1">
-                          Awards <strong className="text-gray-800 dark:text-gray-200">{p.points}</strong> point{p.points !== 1 ? 's' : ''}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min={0}
-                          value={p.points}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const val = raw === '' ? '' : (isNaN(parseInt(raw, 10)) ? 0 : Math.max(0, parseInt(raw, 10)));
-                            setPointsAllocation(prev => prev.map((item, i) => i === idx ? { ...item, points: val } : item));
-                          }}
-                          className="w-20 px-2 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm text-center font-semibold"
-                          placeholder="0"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPointsAllocation(prev => prev.filter((_, i) => i !== idx));
-                          }}
-                          className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors cursor-pointer"
-                          title="Remove position"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Add new position form */}
-              <div className="border border-dashed border-gray-300 dark:border-gray-700 rounded-xl p-4 space-y-3 bg-gray-50/50 dark:bg-gray-900/10">
-                <p className="text-xs font-semibold text-gray-555 uppercase tracking-wider">Add Position Allocation</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium mb-1 text-gray-555">Position * (e.g. 1, 2, 3)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={newPoint.position}
-                      onChange={(e) => setNewPoint(s => ({ ...s, position: parseInt(e.target.value) || '' }))}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-semibold"
-                      placeholder="1"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1 text-gray-555">Points * (e.g. 10, 7, 5, 0)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={newPoint.points}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setNewPoint(s => ({
-                          ...s,
-                          points: raw === '' ? '' : (isNaN(parseInt(raw, 10)) ? '' : Math.max(0, parseInt(raw, 10)))
-                        }));
-                      }}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-semibold"
-                      placeholder="0"
-                    />
-                  </div>
-                </div>
+              {/* Sub-tab navigation: Individual vs Relays */}
+              <div className="flex items-center gap-2 p-1 bg-gray-100 dark:bg-gray-800 rounded-xl mb-5">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!newPoint.position || newPoint.points === '' || isNaN(newPoint.points)) return;
-                    const parsedPoints = Number(newPoint.points);
-                    if (parsedPoints < 0) return;
-                    if (pointsAllocation.some(p => p.position === newPoint.position)) {
-                      alert(`Position ${newPoint.position} is already configured.`);
-                      return;
-                    }
-                    setPointsAllocation(prev => [...prev, { position: newPoint.position, points: parsedPoints }].sort((a, b) => a.position - b.position));
-                    setNewPoint({ position: '', points: '' });
-                  }}
-                  disabled={!newPoint.position || newPoint.points === '' || isNaN(newPoint.points) || Number(newPoint.points) < 0}
-                  className="k-btn flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+                  onClick={() => setPointsSubTab('individual')}
+                  className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${pointsSubTab === 'individual'
+                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-200'
+                    }`}
                 >
-                  <Plus size={14} />
-                  Add Position
+                  <span>🏃 Individual Events Points</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-mono">
+                    {pointsAllocation.length} positions
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPointsSubTab('relays')}
+                  className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${pointsSubTab === 'relays'
+                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-200'
+                    }`}
+                >
+                  <span>🤝 Relay Events Points</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${relayPointsAllocation.length > 0
+                      ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400'
+                    }`}>
+                    {relayPointsAllocation.length > 0 ? `${relayPointsAllocation.length} positions` : 'Uses Individual'}
+                  </span>
                 </button>
               </div>
 
-              {/* Save button */}
+              {/* TAB 1: INDIVIDUAL POINTS */}
+              {pointsSubTab === 'individual' && (
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <p className="text-xs font-bold uppercase tracking-wider text-gray-500">
+                      Standard / Individual Event Placements
+                    </p>
+                    <span className="text-[11px] text-gray-400">
+                      Applies to individual sprints, field events, and individual swims
+                    </span>
+                  </div>
+
+                  {pointsAllocation.length === 0 ? (
+                    <div className="p-3.5 bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-400 rounded-xl text-sm mb-4">
+                      <strong>Not Configured:</strong> No points allocation has been configured yet. Administrators must set this up from the onset.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 mb-5">
+                      {pointsAllocation.map((p, idx) => (
+                        <div key={p.position} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-800">
+                          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center shrink-0">
+                            <span className="text-white text-xs font-bold font-mono">#{p.position}</span>
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-semibold">Position {p.position}</p>
+                            <p className="text-xs text-gray-400 flex items-center gap-1">
+                              Awards <strong className="text-gray-800 dark:text-gray-200">{p.points}</strong> point{p.points !== 1 ? 's' : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={0}
+                              value={p.points}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const val = raw === '' ? '' : (isNaN(parseInt(raw, 10)) ? 0 : Math.max(0, parseInt(raw, 10)));
+                                setPointsAllocation(prev => prev.map((item, i) => i === idx ? { ...item, points: val } : item));
+                              }}
+                              className="w-20 px-2 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm text-center font-semibold"
+                              placeholder="0"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPointsAllocation(prev => prev.filter((_, i) => i !== idx));
+                              }}
+                              className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors cursor-pointer"
+                              title="Remove position"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Add new position form */}
+                  <div className="border border-dashed border-gray-300 dark:border-gray-700 rounded-xl p-4 space-y-3 bg-gray-50/50 dark:bg-gray-900/10">
+                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Add Position Allocation (Individual)</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium mb-1 text-gray-500">Position * (e.g. 1, 2, 3)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={newPoint.position}
+                          onChange={(e) => setNewPoint(s => ({ ...s, position: parseInt(e.target.value) || '' }))}
+                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-semibold"
+                          placeholder="1"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1 text-gray-500">Points * (e.g. 10, 7, 5, 0)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={newPoint.points}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setNewPoint(s => ({
+                              ...s,
+                              points: raw === '' ? '' : (isNaN(parseInt(raw, 10)) ? '' : Math.max(0, parseInt(raw, 10)))
+                            }));
+                          }}
+                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-semibold"
+                          placeholder="0"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newPoint.position || newPoint.points === '' || isNaN(newPoint.points)) return;
+                        const parsedPoints = Number(newPoint.points);
+                        if (parsedPoints < 0) return;
+                        if (pointsAllocation.some(p => p.position === newPoint.position)) {
+                          alert(`Position ${newPoint.position} is already configured.`);
+                          return;
+                        }
+                        setPointsAllocation(prev => [...prev, { position: newPoint.position, points: parsedPoints }].sort((a, b) => a.position - b.position));
+                        setNewPoint({ position: '', points: '' });
+                      }}
+                      disabled={!newPoint.position || newPoint.points === '' || isNaN(newPoint.points) || Number(newPoint.points) < 0}
+                      className="k-btn flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      Add Position
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: RELAY POINTS */}
+              {pointsSubTab === 'relays' && (
+                <div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        Relay Events Point Schedule
+                      </p>
+                      <p className="text-[11px] text-gray-400">
+                        Applies to 4x100m, 4x25m, 4x50m, 4x400m, and Medley Relays
+                      </p>
+                    </div>
+
+                    {/* Quick Presets for Relays */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (pointsAllocation.length === 0) {
+                            alert('Please configure Individual Events Points first.');
+                            return;
+                          }
+                          setRelayPointsAllocation(pointsAllocation.map(p => ({
+                            position: p.position,
+                            points: Math.round(Number(p.points) * 2)
+                          })));
+                          showToast('Relay points set to 2x Individual points!', 'success');
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-800 transition-colors cursor-pointer"
+                        title="Double points standard for team relays"
+                      >
+                        ⚡ 2x Individual (Double)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (pointsAllocation.length === 0) {
+                            alert('Please configure Individual Events Points first.');
+                            return;
+                          }
+                          setRelayPointsAllocation(pointsAllocation.map(p => ({
+                            position: p.position,
+                            points: Math.round(Number(p.points) * 1.5)
+                          })));
+                          showToast('Relay points set to 1.5x Individual points!', 'success');
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/60 border border-blue-300 dark:border-blue-800 transition-colors cursor-pointer"
+                      >
+                        ⚡ 1.5x
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (pointsAllocation.length === 0) {
+                            alert('Please configure Individual Events Points first.');
+                            return;
+                          }
+                          setRelayPointsAllocation(pointsAllocation.map(p => ({ ...p })));
+                          showToast('Copied individual points to relays!', 'success');
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
+                      >
+                        Copy Individual
+                      </button>
+                      {relayPointsAllocation.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm('Clear custom relay points? Relays will automatically fall back to Individual Event Points.')) {
+                              setRelayPointsAllocation([]);
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors cursor-pointer"
+                          title="Reset to Individual Points fallback"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {relayPointsAllocation.length === 0 ? (
+                    <div className="p-4 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/50 text-blue-800 dark:text-blue-300 rounded-xl text-xs mb-4">
+                      <div className="font-semibold mb-1">ℹ️ Currently using Individual Event Points for Relays</div>
+                      <div>
+                        Relays currently award the exact same points as individual events. To award higher points (e.g. double points for relays), click <strong className="underline cursor-pointer" onClick={() => {
+                          if (pointsAllocation.length > 0) {
+                            setRelayPointsAllocation(pointsAllocation.map(p => ({ position: p.position, points: p.points * 2 })));
+                          }
+                        }}>⚡ 2x Individual (Double)</strong> above or add custom position allocations below.
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 mb-5">
+                      {relayPointsAllocation.map((p, idx) => (
+                        <div key={p.position} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-800">
+                          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 flex items-center justify-center shrink-0">
+                            <span className="text-white text-xs font-bold font-mono">#{p.position}</span>
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-semibold">Relay Position {p.position}</p>
+                            <p className="text-xs text-gray-400 flex items-center gap-1">
+                              Awards <strong className="text-emerald-700 dark:text-emerald-300">{p.points}</strong> point{p.points !== 1 ? 's' : ''} in Relays
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={0}
+                              value={p.points}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const val = raw === '' ? '' : (isNaN(parseInt(raw, 10)) ? 0 : Math.max(0, parseInt(raw, 10)));
+                                setRelayPointsAllocation(prev => prev.map((item, i) => i === idx ? { ...item, points: val } : item));
+                              }}
+                              className="w-20 px-2 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm text-center font-semibold"
+                              placeholder="0"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRelayPointsAllocation(prev => prev.filter((_, i) => i !== idx));
+                              }}
+                              className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors cursor-pointer"
+                              title="Remove position"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Add new relay position form */}
+                  <div className="border border-dashed border-gray-300 dark:border-gray-700 rounded-xl p-4 space-y-3 bg-gray-50/50 dark:bg-gray-900/10">
+                    <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Add Position Allocation (Relays)</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium mb-1 text-gray-500">Position * (e.g. 1, 2, 3)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={newRelayPoint.position}
+                          onChange={(e) => setNewRelayPoint(s => ({ ...s, position: parseInt(e.target.value) || '' }))}
+                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-semibold"
+                          placeholder="1"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1 text-gray-500">Points * (e.g. 20, 14, 10, 0)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={newRelayPoint.points}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setNewRelayPoint(s => ({
+                              ...s,
+                              points: raw === '' ? '' : (isNaN(parseInt(raw, 10)) ? '' : Math.max(0, parseInt(raw, 10)))
+                            }));
+                          }}
+                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-semibold"
+                          placeholder="0"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newRelayPoint.position || newRelayPoint.points === '' || isNaN(newRelayPoint.points)) return;
+                        const parsedPoints = Number(newRelayPoint.points);
+                        if (parsedPoints < 0) return;
+                        if (relayPointsAllocation.some(p => p.position === newRelayPoint.position)) {
+                          alert(`Relay Position ${newRelayPoint.position} is already configured.`);
+                          return;
+                        }
+                        setRelayPointsAllocation(prev => [...prev, { position: newRelayPoint.position, points: parsedPoints }].sort((a, b) => a.position - b.position));
+                        setNewRelayPoint({ position: '', points: '' });
+                      }}
+                      disabled={!newRelayPoint.position || newRelayPoint.points === '' || isNaN(newRelayPoint.points) || Number(newRelayPoint.points) < 0}
+                      className="k-btn flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      Add Relay Position
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Save button (Saves both Individual and Relay points) */}
               <div className="flex items-center gap-3 mt-5 pt-4 border-t border-gray-150 dark:border-gray-800">
                 <button
                   type="button"
@@ -1202,8 +1524,15 @@ export default function Settings() {
                       pointsAllocation.forEach(p => {
                         obj[p.position] = p.points === '' ? 0 : Number(p.points);
                       });
+                      const relayObj = {};
+                      relayPointsAllocation.forEach(p => {
+                        relayObj[p.position] = p.points === '' ? 0 : Number(p.points);
+                      });
                       isInitializedRef.current = false;
-                      await updateSettings.mutateAsync({ points_allocation: pointsAllocation.length > 0 ? obj : null });
+                      await updateSettings.mutateAsync({
+                        points_allocation: pointsAllocation.length > 0 ? obj : null,
+                        relay_points_allocation: relayPointsAllocation.length > 0 ? relayObj : null
+                      });
                       setPointsSuccess(true);
                       setTimeout(() => setPointsSuccess(false), 3000);
                       showToast('Points allocation saved successfully!', 'success');
@@ -1248,77 +1577,288 @@ export default function Settings() {
                       No sports registered yet. Add a new sport below to get started.
                     </p>
                   ) : (
-                    sports?.map((s) => (
-                      <div key={s.id} className="flex justify-between items-center p-3 rounded-xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-800">
-                        <div>
-                          <p className="text-sm font-semibold">{s.name}</p>
-                          <p className="text-xs text-gray-400">
-                            {s.scoring_type !== 'placement' 
-                              ? `Points (Win: ${s.win_points} pts, Draw: ${s.draw_points} pts) — ${
-                                  s.scoring_type === 'single' ? 'Single Round-Robin' :
-                                  s.scoring_type === 'double' ? 'Double Round-Robin' :
-                                  s.scoring_type === 'group' ? 'Group Stage' :
-                                  s.scoring_type === 'playoff' ? 'Single Elimination Playoff' : 'Points-based'
-                                }` 
-                              : 'Placement / Aquatics'}
-                          </p>
+                    sports?.map((s) => {
+                      const sys = detectSportScoringSystem(s.name, s);
+                      const rules = s.scoring_rules || {};
+                      return (
+                        <div key={s.id} className="flex justify-between items-center p-3 rounded-xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-800">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-sm font-semibold">{s.name}</p>
+                              {sys === 'sets_games' && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-lime-100 text-lime-800 dark:bg-lime-950/50 dark:text-lime-300 border border-lime-200 dark:border-lime-800">
+                                  🎾 Sets &amp; Games (Best of {rules.max_sets || 3} · {rules.games_per_set || 6}g/set)
+                                </span>
+                              )}
+                              {sys === 'cricket_runs' && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                                  🏏 Runs, Wickets &amp; ICC NRR ({rules.default_overs || 20} Overs)
+                                </span>
+                              )}
+                              {sys === 'bonus_points' && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-950/50 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                  🏉 Bonus Points
+                                </span>
+                              )}
+                              {sys === 'placement' && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                  🏅 Placement &amp; Medals
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-gray-400 mt-0.5">
+                              {sys === 'placement'
+                                ? 'Placement / Heats & Medals'
+                                : sys === 'sets_games'
+                                  ? `Win: ${rules.win_points ?? s.win_points ?? 2} pts · Loss: ${rules.loss_points ?? 0} pts — Ranked by Sets & Games Differential`
+                                  : sys === 'cricket_runs'
+                                    ? `Win: ${rules.win_points ?? s.win_points ?? 2} pts · Tie/NR: ${rules.tie_points ?? s.draw_points ?? 1} pt — Ranked by Points & Net Run Rate (NRR)`
+                                    : `Points (Win: ${s.win_points} pts, Draw: ${s.draw_points} pts) — ${s.scoring_type === 'single' ? 'Single Round-Robin' :
+                                      s.scoring_type === 'double' ? 'Double Round-Robin' :
+                                        s.scoring_type === 'group' ? 'Group Stage' :
+                                          s.scoring_type === 'playoff' ? 'Single Elimination Playoff' : 'Points-based'
+                                    }`}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSport(s.id)}
+                            className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors"
+                            title="Delete Sport"
+                          >
+                            <Trash2 size={14} />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSport(s.id)}
-                          className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors"
-                          title="Delete Sport"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
                 {/* Add Sport Form */}
-                <form onSubmit={handleCreateSport} className="border border-dashed border-gray-300 dark:border-gray-700 rounded-xl p-4 space-y-3">
-                  <p className="text-xs font-semibold text-gray-555 uppercase tracking-wider">Add New Sport</p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <form onSubmit={handleCreateSport} className="border border-dashed border-gray-300 dark:border-gray-700 rounded-xl p-4 space-y-3.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-gray-555 uppercase tracking-wider">Add New Sport</p>
+                    <span className="text-[11px] text-gray-400">Quick select a discipline preset or type any custom sport name</span>
+                  </div>
+
+                  {/* Quick 1-Click Discipline Presets */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {SPORT_DISCIPLINE_PRESETS.map((preset) => {
+                      const active = newSport.name.trim().toLowerCase() === preset.name.toLowerCase();
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          onClick={() => handleApplySportPreset(preset)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${active
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                              : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30'
+                            }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-xs font-medium mb-1 text-gray-550">Sport Name *</label>
                       <input
                         type="text"
                         required
                         value={newSport.name}
-                        onChange={(e) => setNewSport(s => ({ ...s, name: e.target.value }))}
+                        onChange={(e) => handleSportNameChange(e.target.value)}
                         className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm"
-                        placeholder="e.g. Netball, Table Tennis"
+                        placeholder="e.g. Tennis, Cricket, Boys T20, Netball"
                       />
                     </div>
                     <div>
+                      <label className="block text-xs font-medium mb-1 text-gray-550">Scoring Engine</label>
+                      <select
+                        value={newSport.scoring_type === 'placement' ? 'placement' : (newSport.scoring_system || 'standard_points')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const rules = getDefaultSportRules(val, newSport.name);
+                          setNewSport((s) => ({
+                            ...s,
+                            scoring_system: val,
+                            scoring_type: val === 'placement' ? 'placement' : (s.scoring_type === 'placement' ? 'points' : s.scoring_type),
+                            scoring_rules: rules,
+                            win_points: rules.win_points ?? (val === 'placement' ? 0 : 3),
+                            draw_points: rules.tie_points ?? rules.draw_points ?? 0,
+                            system_manually_set: true
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-medium"
+                      >
+                        <option value="standard_points">Standard Goals / Points (Soccer, Netball, Basketball)</option>
+                        <option value="sets_games">🎾 Tennis / Racquet — Sets &amp; Games</option>
+                        <option value="cricket_runs">🏏 Cricket — Runs, Wickets, Overs &amp; NRR</option>
+                        <option value="bonus_points">🏉 Rugby — Try &amp; Losing Bonus Points</option>
+                        <option value="placement">🏅 Placement / Heats (Athletics &amp; Swimming)</option>
+                      </select>
+                    </div>
+                    <div>
                       <div className="flex items-center justify-between mb-1">
-                        <label className="block text-xs font-medium text-gray-550">Scoring Format</label>
+                        <label className="block text-xs font-medium text-gray-550">Competition Structure</label>
                         <button
                           type="button"
                           onClick={() => setIsFormatModalOpen(true)}
                           className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 hover:underline font-medium cursor-pointer"
                         >
                           <HelpCircle size={12} />
-                          <span>Explain Formats</span>
+                          <span>Guide</span>
                         </button>
                       </div>
                       <select
                         value={newSport.scoring_type}
-                        onChange={(e) => setNewSport(s => ({ ...s, scoring_type: e.target.value }))}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewSport((s) => ({
+                            ...s,
+                            scoring_type: val,
+                            scoring_system: val === 'placement' ? 'placement' : (s.scoring_system === 'placement' ? detectSportScoringSystem(s.name) : s.scoring_system)
+                          }));
+                        }}
                         className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-medium"
                       >
-                        <option value="points">Points-based (Generic)</option>
+                        <option value="points">Points-based (Flexible)</option>
                         <option value="single">Single Round-Robin — Each pair plays once</option>
-                        <option value="double">Double Round-Robin — Each pair plays twice (home + away)</option>
-                        <option value="group">Group Stage — Teams split into groups, round-robin within each</option>
-                        <option value="playoff">Single Elimination Playoff — Knockout tournament (requires 4 or 8 teams)</option>
-                        <option value="placement">Placement-Based (Athletics & Aquatics)</option>
+                        <option value="double">Double Round-Robin — Home &amp; Away</option>
+                        <option value="group">Group Stage — Multi-pool Round-Robin</option>
+                        <option value="playoff">Single Elimination Knockout</option>
+                        <option value="placement">Placement-Based (Athletics &amp; Aquatics)</option>
                       </select>
                     </div>
                   </div>
 
-                  {newSport.scoring_type !== 'placement' && (
+                  {/* Tennis (Sets & Games) Specific Configuration */}
+                  {newSport.scoring_type !== 'placement' && newSport.scoring_system === 'sets_games' && (
+                    <div className="p-3 rounded-xl bg-lime-50/70 dark:bg-lime-950/20 border border-lime-200 dark:border-lime-900/50 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs font-bold text-lime-800 dark:text-lime-300">
+                        <span>🎾 Tennis / Sets &amp; Games Scoring Active</span>
+                        <span className="text-[10px] font-medium opacity-80">Set-by-set scorepad + live 15-30-40-AD tracker</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1 text-gray-600 dark:text-gray-300">Match Format</label>
+                          <select
+                            value={newSport.scoring_rules?.max_sets || 3}
+                            onChange={(e) => {
+                              const maxSets = parseInt(e.target.value, 10) || 3;
+                              const setsToWin = Math.ceil(maxSets / 2);
+                              setNewSport((s) => ({
+                                ...s,
+                                scoring_rules: { ...(s.scoring_rules || {}), max_sets: maxSets, sets_to_win: setsToWin }
+                              }));
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold"
+                          >
+                            <option value={3}>Best of 3 Sets (First to 2)</option>
+                            <option value={5}>Best of 5 Sets (First to 3)</option>
+                            <option value={1}>Single Pro Set (1 Set)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1 text-gray-600 dark:text-gray-300">Games / Points per Set</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={newSport.scoring_rules?.games_per_set ?? 6}
+                            onChange={(e) => {
+                              const gps = Math.max(1, parseInt(e.target.value, 10) || 6);
+                              setNewSport((s) => ({
+                                ...s,
+                                scoring_rules: { ...(s.scoring_rules || {}), games_per_set: gps }
+                              }));
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1 text-gray-600 dark:text-gray-300">Match Win Points</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={newSport.win_points}
+                            onChange={(e) => setNewSport((s) => ({ ...s, win_points: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Cricket (Runs, Wickets, Overs & NRR) Specific Configuration */}
+                  {newSport.scoring_type !== 'placement' && newSport.scoring_system === 'cricket_runs' && (
+                    <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900/50 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs font-bold text-sky-800 dark:text-sky-300">
+                        <span>🏏 Cricket Scoring &amp; ICC Net Run Rate (NRR) Active</span>
+                        <span className="text-[10px] font-medium opacity-80">Runs/Wickets/Overs + ball-by-ball pad</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1 text-gray-600 dark:text-gray-300">Overs per Innings</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={newSport.scoring_rules?.default_overs ?? 20}
+                            onChange={(e) => {
+                              const ov = Math.max(1, parseInt(e.target.value, 10) || 20);
+                              setNewSport((s) => ({
+                                ...s,
+                                scoring_rules: { ...(s.scoring_rules || {}), default_overs: ov }
+                              }));
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1 text-gray-600 dark:text-gray-300">Max Wickets</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={15}
+                            value={newSport.scoring_rules?.max_wickets ?? 10}
+                            onChange={(e) => {
+                              const w = Math.max(1, parseInt(e.target.value, 10) || 10);
+                              setNewSport((s) => ({
+                                ...s,
+                                scoring_rules: { ...(s.scoring_rules || {}), max_wickets: w }
+                              }));
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1 text-gray-600 dark:text-gray-300">Win Points</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={newSport.win_points}
+                            onChange={(e) => setNewSport((s) => ({ ...s, win_points: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1 text-gray-600 dark:text-gray-300">Tie / No Result Pts</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={newSport.draw_points}
+                            onChange={(e) => setNewSport((s) => ({ ...s, draw_points: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Standard / Bonus Points Win/Draw Configuration */}
+                  {newSport.scoring_type !== 'placement' && newSport.scoring_system !== 'sets_games' && newSport.scoring_system !== 'cricket_runs' && (
                     <div className="grid grid-cols-2 gap-3 pt-1">
                       <div>
                         <label className="block text-xs font-medium mb-1 text-gray-550">Win Points</label>
@@ -1326,7 +1866,7 @@ export default function Settings() {
                           type="number"
                           min={0}
                           value={newSport.win_points}
-                          onChange={(e) => setNewSport(s => ({ ...s, win_points: parseInt(e.target.value) || 0 }))}
+                          onChange={(e) => setNewSport(s => ({ ...s, win_points: parseInt(e.target.value, 10) || 0 }))}
                           className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm"
                         />
                       </div>
@@ -1336,7 +1876,7 @@ export default function Settings() {
                           type="number"
                           min={0}
                           value={newSport.draw_points}
-                          onChange={(e) => setNewSport(s => ({ ...s, draw_points: parseInt(e.target.value) || 0 }))}
+                          onChange={(e) => setNewSport(s => ({ ...s, draw_points: parseInt(e.target.value, 10) || 0 }))}
                           className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm"
                         />
                       </div>
@@ -1414,8 +1954,9 @@ export default function Settings() {
                         onChange={(e) => setNewVenue(s => ({ ...s, type: e.target.value }))}
                         className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm"
                       >
-                        <option value="court">Court</option>
-                        <option value="pitch">Pitch</option>
+                        <option value="court">Court (Tennis / Basketball / Netball)</option>
+                        <option value="oval">Cricket Oval</option>
+                        <option value="pitch">Pitch (Soccer / Rugby / Hockey)</option>
                         <option value="field">Field</option>
                         <option value="track">Track</option>
                         <option value="pool">Pool</option>
@@ -1458,15 +1999,14 @@ export default function Settings() {
                         <p className="text-xs text-gray-400">{u.email}</p>
                       </div>
                       <div className="flex items-center gap-3 ml-auto sm:ml-0">
-                        <div className={`px-2 py-1 rounded text-xs font-medium ${
-                          u.role === 'admin' 
-                            ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400' 
+                        <div className={`px-2 py-1 rounded text-xs font-medium ${u.role === 'admin'
+                            ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
                             : u.role === 'media_manager'
-                            ? 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-400'
-                            : u.role === 'scorekeeper'
-                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
-                            : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
-                        }`}>
+                              ? 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-400'
+                              : u.role === 'scorekeeper'
+                                ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
+                                : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
+                          }`}>
                           {u.role === 'media_manager' ? 'MEDIA MANAGER' : u.role.toUpperCase()}
                         </div>
                         <button
@@ -1785,13 +2325,12 @@ Please log in to manage fixtures and scores.`}
                         </div>
                         <div className="w-full bg-gray-200 dark:bg-gray-800 rounded-full h-2 mt-2 overflow-hidden">
                           <div
-                            className={`h-2 rounded-full transition-all duration-500 ${
-                              quotaStats.teams.percentage >= 100
+                            className={`h-2 rounded-full transition-all duration-500 ${quotaStats.teams.percentage >= 100
                                 ? 'bg-red-500'
                                 : quotaStats.teams.percentage >= 80
-                                ? 'bg-amber-500'
-                                : 'bg-blue-600'
-                            }`}
+                                  ? 'bg-amber-500'
+                                  : 'bg-blue-600'
+                              }`}
                             style={{ width: `${Math.min(100, quotaStats.teams.percentage)}%` }}
                           />
                         </div>
@@ -1813,13 +2352,12 @@ Please log in to manage fixtures and scores.`}
                         </div>
                         <div className="w-full bg-gray-200 dark:bg-gray-800 rounded-full h-2 mt-2 overflow-hidden">
                           <div
-                            className={`h-2 rounded-full transition-all duration-500 ${
-                              quotaStats.sports.percentage >= 100
+                            className={`h-2 rounded-full transition-all duration-500 ${quotaStats.sports.percentage >= 100
                                 ? 'bg-red-500'
                                 : quotaStats.sports.percentage >= 80
-                                ? 'bg-amber-500'
-                                : 'bg-indigo-600'
-                            }`}
+                                  ? 'bg-amber-500'
+                                  : 'bg-indigo-600'
+                              }`}
                             style={{ width: `${Math.min(100, quotaStats.sports.percentage)}%` }}
                           />
                         </div>
@@ -1841,13 +2379,12 @@ Please log in to manage fixtures and scores.`}
                         </div>
                         <div className="w-full bg-gray-200 dark:bg-gray-800 rounded-full h-2 mt-2 overflow-hidden">
                           <div
-                            className={`h-2 rounded-full transition-all duration-500 ${
-                              quotaStats.storage.percentage >= 100
+                            className={`h-2 rounded-full transition-all duration-500 ${quotaStats.storage.percentage >= 100
                                 ? 'bg-red-500'
                                 : quotaStats.storage.percentage >= 80
-                                ? 'bg-amber-500'
-                                : 'bg-emerald-600'
-                            }`}
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-600'
+                              }`}
                             style={{ width: `${Math.min(100, quotaStats.storage.percentage)}%` }}
                           />
                         </div>
@@ -2069,11 +2606,10 @@ Please log in to manage fixtures and scores.`}
                 <div>
                   <label className="block text-sm font-medium mb-2">Select Reset Scope</label>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <label className={`flex flex-col p-3 border rounded-lg cursor-pointer ${
-                      resetType === 'results_only'
+                    <label className={`flex flex-col p-3 border rounded-lg cursor-pointer ${resetType === 'results_only'
                         ? 'border-red-500 bg-red-50/30 dark:bg-red-950/20'
                         : 'border-gray-200 dark:border-gray-800'
-                    }`}>
+                      }`}>
                       <div className="flex items-center gap-2 font-semibold text-sm">
                         <input
                           type="radio"
@@ -2088,11 +2624,10 @@ Please log in to manage fixtures and scores.`}
                       <span className="text-xs text-gray-400 mt-1">Resets scores and event placements. Keeps fixtures, teams, venues, and custom sports intact.</span>
                     </label>
 
-                    <label className={`flex flex-col p-3 border rounded-lg cursor-pointer ${
-                      resetType === 'fixtures_only'
+                    <label className={`flex flex-col p-3 border rounded-lg cursor-pointer ${resetType === 'fixtures_only'
                         ? 'border-red-500 bg-red-50/30 dark:bg-red-950/20'
                         : 'border-gray-200 dark:border-gray-800'
-                    }`}>
+                      }`}>
                       <div className="flex items-center gap-2 font-semibold text-sm">
                         <input
                           type="radio"
@@ -2107,11 +2642,10 @@ Please log in to manage fixtures and scores.`}
                       <span className="text-xs text-gray-400 mt-1">Clears all fixtures, results, venues, and custom teams. Keeps existing sports config.</span>
                     </label>
 
-                    <label className={`flex flex-col p-3 border rounded-lg cursor-pointer ${
-                      resetType === 'full'
+                    <label className={`flex flex-col p-3 border rounded-lg cursor-pointer ${resetType === 'full'
                         ? 'border-red-500 bg-red-50/30 dark:bg-red-950/20'
                         : 'border-gray-200 dark:border-gray-800'
-                    }`}>
+                      }`}>
                       <div className="flex items-center gap-2 font-semibold text-sm">
                         <input
                           type="radio"

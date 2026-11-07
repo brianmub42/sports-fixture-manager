@@ -33,7 +33,7 @@ export default function MobileLogin() {
     setErrorMessage('');
 
     if (!email || !password) {
-      setErrorMessage('Please enter both email and password.');
+      setErrorMessage('Please enter both your username/email and password.');
       return;
     }
 
@@ -46,7 +46,7 @@ export default function MobileLogin() {
         navigate('/app/viewer', { replace: true });
       }
     } catch (err) {
-      setErrorMessage(err.response?.data?.error || err.message || 'Invalid email or password.');
+      setErrorMessage(err.response?.data?.error || err.message || 'Invalid username/email or password.');
     } finally {
       setLoading(false);
     }
@@ -148,17 +148,18 @@ export default function MobileLogin() {
       <form onSubmit={handleLogin} className="space-y-4">
         <div>
           <label className="block text-xs font-bold mb-1.5" style={{ color: colors.textSecondary }}>
-            Official Email
+            Official Email or Username
           </label>
           <div className="relative">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
               <Mail size={16} />
             </div>
             <input
-              type="email"
+              type="text"
+              autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="scorekeeper@school.org"
+              placeholder="Username or scorekeeper@school.org"
               required
               className="w-full pl-10 pr-3 py-2.5 rounded-xl text-sm font-medium border focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
               style={{

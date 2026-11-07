@@ -11,7 +11,8 @@ import {
 
 export default function MobileScorekeeperSettings() {
   const { colors, isDark } = useMobileTheme();
-  const { user, orgSlug, token, logout } = useMobileAuth();
+  const { user, activeOrgSlug, token, logout } = useMobileAuth();
+  const orgSlug = activeOrgSlug;
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(false);
@@ -56,13 +57,14 @@ export default function MobileScorekeeperSettings() {
     setLoading(true);
     setFeedbackMsg('');
     try {
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const params = orgSlug ? { orgSlug } : {};
+      const headers = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (orgSlug) headers['X-Organization-Slug'] = orgSlug;
 
       const [fixRes, teamsRes, sportsRes] = await Promise.all([
-        axios.get('/api/fixtures', { headers, params }),
-        axios.get('/api/teams', { headers, params }),
-        axios.get('/api/sports', { headers, params }),
+        axios.get('/api/fixtures', { headers }),
+        axios.get('/api/teams', { headers }),
+        axios.get('/api/sports', { headers }),
       ]);
 
       await cacheEventData(

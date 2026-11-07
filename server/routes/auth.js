@@ -55,80 +55,156 @@ router.post('/register', async (req, res) => {
 
     // Generate JWT token
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role, organization_id: req.orgId, organization_slug: req.orgSlug },
+      { id: user.id, email: user.email, name: user.name, role: user.role, organization_id: req.orgId, organization_slug: req.orgSlug },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
 
-    res.status(201).json({ user, token });
+    res.status(201).json({
+      user: {
+        ...user,
+        organization_id: req.orgId,
+        organization_slug: req.orgSlug
+      },
+      organization: req.orgInfo
+        ? { id: req.orgInfo.id, name: req.orgInfo.name, slug: req.orgInfo.slug, event_title: req.orgInfo.event_title }
+        : { id: req.orgId, slug: req.orgSlug },
+      token
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
+// Helper: Resolve all accessible active workspaces for a user
+async function getAccessibleWorkspacesForUser(user) {
+  const emailLower = (user.email || '').trim().toLowerCase();
+  const res = await query(`
+    SELECT DISTINCT o.id, o.name, o.slug, o.event_title, o.created_at,
+      COALESCE(
+        ou.role,
+        CASE
+          WHEN LOWER(TRIM(o.creator_email)) = $1 THEN 'admin'
+          WHEN o.id = $3 THEN $4
+          ELSE 'viewer'
+        END
+      ) as role
+    FROM organizations o
+    LEFT JOIN organization_users ou ON ou.organization_id = o.id AND ou.user_id = $2
+    WHERE (LOWER(TRIM(o.creator_email)) = $1 OR ou.user_id = $2 OR o.id = $3)
+      AND (o.subscription_status IS NULL OR o.subscription_status != 'deactivated')
+    ORDER BY o.id DESC
+  `, [emailLower, user.id, user.organization_id || 0, user.role || 'viewer']);
+  return res.rows;
+}
+
+// Helper: Pick the user's own workspace, avoiding demo-tournament whenever a real workspace exists
+function pickPrimaryWorkspace(accessibleOrgs, user, req) {
+  const realOrgs = accessibleOrgs.filter(o => o.slug !== 'demo-tournament');
+  const demoOrg = accessibleOrgs.find(o => o.slug === 'demo-tournament') || null;
+
+  let targetOrg = null;
+
+  // 1. Honor an explicitly requested non-demo workspace ONLY if the user actually has access to it
+  if (req?.hasExplicitOrgSlug && req.orgId && req.orgSlug !== 'demo-tournament') {
+    targetOrg = realOrgs.find(o => o.id === req.orgId) || null;
+  }
+
+  // 2. Otherwise always open the user's own real workspace (never demo-tournament)
+  if (!targetOrg && realOrgs.length > 0) {
+    if (user.organization_id) {
+      targetOrg = realOrgs.find(o => o.id === user.organization_id) || null;
+    }
+    if (!targetOrg) {
+      targetOrg = realOrgs.find(o => o.role === 'admin') || realOrgs[0];
+    }
+  }
+
+  // 3. Only fall back to demo-tournament if the user literally belongs ONLY to demo-tournament
+  if (!targetOrg && realOrgs.length === 0 && demoOrg) {
+    targetOrg = demoOrg;
+  }
+
+  return targetOrg;
+}
+
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
-    let { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
+    const rawIdentifier = String(req.body.email || req.body.username || '').trim();
+    const { password } = req.body;
+    if (!rawIdentifier || !password) {
+      return res.status(400).json({ error: 'Username/email and password are required' });
     }
-    email = email.trim().toLowerCase();
+    const identifierLower = rawIdentifier.toLowerCase();
 
-    // Look up user globally first
-    const userRes = await query('SELECT * FROM users WHERE email = $1', [email]);
-    const user = userRes.rows[0];
+    // Look up user globally by email OR username (name), prioritizing exact email match
+    const userRes = await query(
+      `SELECT * FROM users
+       WHERE LOWER(TRIM(email)) = $1 OR LOWER(TRIM(name)) = $1
+       ORDER BY CASE WHEN LOWER(TRIM(email)) = $1 THEN 0 ELSE 1 END, id ASC`,
+      [identifierLower]
+    );
+
+    if (userRes.rows.length === 0) {
+      return res.status(401).json({ error: 'Invalid username/email or password' });
+    }
+
+    let user = null;
+    for (const candidate of userRes.rows) {
+      const isMatch = await bcrypt.compare(password, candidate.password_hash);
+      if (isMatch) {
+        user = candidate;
+        break;
+      }
+    }
 
     if (!user) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+      return res.status(401).json({ error: 'Invalid username/email or password' });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password_hash);
-    if (!isMatch) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+    if (user.is_locked) {
+      return res.status(403).json({ error: 'This account has been locked by an administrator.' });
     }
 
     // Look up all accessible organizations for this user account
-    const accessibleOrgsRes = await query(`
-      SELECT DISTINCT o.id, o.name, o.slug, o.event_title, 
-        COALESCE(ou.role, CASE WHEN LOWER(TRIM(o.creator_email)) = $1 THEN 'admin' ELSE 'viewer' END) as role
-      FROM organizations o
-      LEFT JOIN organization_users ou ON ou.organization_id = o.id AND ou.user_id = $2
-      WHERE LOWER(TRIM(o.creator_email)) = $1 OR ou.user_id = $2 OR o.id = $3
-      ORDER BY o.id DESC
-    `, [email, user.id, user.organization_id || 0]);
+    const accessibleOrgs = await getAccessibleWorkspacesForUser(user);
+    const targetOrg = pickPrimaryWorkspace(accessibleOrgs, user, req);
 
-    const accessibleOrgs = accessibleOrgsRes.rows;
+    if (!targetOrg && user.role !== 'superadmin') {
+      return res.status(403).json({
+        error: 'No active tournament workspace is linked to this account. Please create a workspace or contact your administrator.'
+      });
+    }
 
-    // Determine target organization to scope token to
-    let targetOrg = null;
     let effectiveRole = user.role;
-
-    // Check if client requested a specific organization currently active
-    if (req.orgId) {
-      targetOrg = accessibleOrgs.find(o => o.id === req.orgId);
-    }
-    // Otherwise fallback to user.organization_id or the first accessible tournament
-    if (!targetOrg) {
-      if (user.organization_id) {
-        targetOrg = accessibleOrgs.find(o => o.id === user.organization_id);
-      }
-      if (!targetOrg && accessibleOrgs.length > 0) {
-        targetOrg = accessibleOrgs[0];
-      }
-    }
-
     if (user.role === 'superadmin') {
       effectiveRole = 'superadmin';
     } else if (targetOrg?.role) {
       effectiveRole = targetOrg.role;
     }
 
-    const orgId = targetOrg ? targetOrg.id : (user.organization_id || req.orgId);
-    const orgSlug = targetOrg ? targetOrg.slug : req.orgSlug;
+    const orgId = targetOrg ? targetOrg.id : (user.organization_id || null);
+    const orgSlug = targetOrg ? targetOrg.slug : null;
+
+    // Best-effort: record login timestamp & heal primary organization_id if unset or pointing to demo-tournament
+    try {
+      if (targetOrg && targetOrg.slug !== 'demo-tournament') {
+        const currentPrimaryIsDemo = accessibleOrgs.some(
+          o => o.id === user.organization_id && o.slug === 'demo-tournament'
+        );
+        if (!user.organization_id || currentPrimaryIsDemo) {
+          await query('UPDATE users SET organization_id = $1, last_login_at = NOW() WHERE id = $2', [targetOrg.id, user.id]);
+        } else {
+          await query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
+        }
+      } else {
+        await query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
+      }
+    } catch {}
 
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: effectiveRole, organization_id: orgId, organization_slug: orgSlug },
+      { id: user.id, email: user.email, name: user.name, role: effectiveRole, organization_id: orgId, organization_slug: orgSlug },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -216,7 +292,61 @@ router.post('/switch-tournament', authMiddleware, async (req, res) => {
 
 // GET /api/auth/me
 router.get('/me', authMiddleware, async (req, res) => {
-  res.json({ user: req.user });
+  try {
+    const userRes = await query(
+      'SELECT id, email, name, role, organization_id, is_locked FROM users WHERE id = $1',
+      [req.user.id]
+    );
+    if (userRes.rows.length === 0) {
+      return res.status(401).json({ error: 'User account not found' });
+    }
+    const dbUser = userRes.rows[0];
+    if (dbUser.is_locked) {
+      return res.status(403).json({ error: 'This account has been locked by an administrator.' });
+    }
+
+    const accessibleOrgs = await getAccessibleWorkspacesForUser(dbUser);
+    let targetOrg = null;
+
+    if (req.hasExplicitOrgSlug && req.orgSlug && req.orgSlug !== 'demo-tournament') {
+      targetOrg = accessibleOrgs.find(o => o.id === req.orgId) || null;
+    }
+    if (!targetOrg && req.user.organization_slug && req.user.organization_slug !== 'demo-tournament') {
+      targetOrg = accessibleOrgs.find(o => o.slug === req.user.organization_slug) || null;
+    }
+    if (!targetOrg) {
+      targetOrg = pickPrimaryWorkspace(accessibleOrgs, dbUser, req);
+    }
+
+    const effectiveRole = dbUser.role === 'superadmin'
+      ? 'superadmin'
+      : (targetOrg?.role || dbUser.role || 'viewer');
+    const orgId = targetOrg ? targetOrg.id : (dbUser.organization_id || null);
+    const orgSlug = targetOrg ? targetOrg.slug : null;
+
+    const userPayload = {
+      id: dbUser.id,
+      email: dbUser.email,
+      name: dbUser.name,
+      role: effectiveRole,
+      organization_id: orgId,
+      organization_slug: orgSlug
+    };
+
+    // If token workspace was missing or pointing to demo-tournament while user owns a real workspace, issue refreshed token
+    let refreshedToken = null;
+    if (orgSlug && (req.user.organization_slug !== orgSlug || req.user.organization_id !== orgId)) {
+      refreshedToken = jwt.sign(userPayload, JWT_SECRET, { expiresIn: '7d' });
+    }
+
+    res.json({
+      user: userPayload,
+      organization: targetOrg || null,
+      ...(refreshedToken ? { token: refreshedToken } : {})
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // GET /api/auth/users (Protected: Admin)
@@ -252,10 +382,18 @@ router.post('/users', authMiddleware, requireAdmin, async (req, res) => {
 
     const result = await query(
       'INSERT INTO users (organization_id, email, password_hash, name, role) VALUES ($1, $2, $3, $4, $5) RETURNING id, email, name, role, created_at',
-      [req.orgId, email, passwordHash, name, finalRole]
+      [req.orgId, email, passwordHash, name.trim(), finalRole]
     );
 
-    res.status(201).json(result.rows[0]);
+    const createdUser = result.rows[0];
+    await query(
+      `INSERT INTO organization_users (organization_id, user_id, role)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (organization_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+      [req.orgId, createdUser.id, finalRole]
+    );
+
+    res.status(201).json(createdUser);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -295,6 +433,14 @@ router.put('/users/:id', authMiddleware, requireAdmin, async (req, res) => {
     }
 
     const result = await query(updateQuery, params);
+    if (role) {
+      await query(
+        `INSERT INTO organization_users (organization_id, user_id, role)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (organization_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+        [req.orgId, userId, role]
+      );
+    }
     res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });

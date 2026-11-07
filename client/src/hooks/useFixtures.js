@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { fixturesApi, scoresApi, teamsApi, settingsApi, organizationsApi, venuesApi, sportsApi } from '../api.js';
+import { fixturesApi, scoresApi, teamsApi, settingsApi, organizationsApi, venuesApi, sportsApi, getResolvedOrgSlug } from '../api.js';
 
 export function useOrganizations() {
   return useQuery({
@@ -19,16 +19,18 @@ export function useCreateOrganization() {
 }
 
 export function useFixtures(filters = {}, options = {}) {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['fixtures', filters],
+    queryKey: ['fixtures', orgSlug, filters],
     queryFn: () => fixturesApi.getAll(filters).then(r => r.data),
     ...options
   });
 }
 
 export function useTeamSchedule(code) {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['schedule', code],
+    queryKey: ['schedule', orgSlug, code],
     queryFn: () => fixturesApi.getTeamSchedule(code).then(r => r.data),
     enabled: !!code,
   });
@@ -39,7 +41,19 @@ export const useDistrictSchedule = useTeamSchedule;
 export function useUpdateScore() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...data }) => scoresApi.update(id, data),
+    mutationFn: async ({ id, is_correction, ...data }) => {
+      if (is_correction) {
+        return scoresApi.correct(id, data);
+      }
+      try {
+        return await scoresApi.update(id, data);
+      } catch (err) {
+        if (err?.response?.status === 409) {
+          return await scoresApi.correct(id, data);
+        }
+        throw err;
+      }
+    },
     onSuccess: () => {
       queryClient.invalidateQueries(['fixtures']);
       queryClient.invalidateQueries(['standings']);
@@ -49,10 +63,12 @@ export function useUpdateScore() {
   });
 }
 
-export function useTeams() {
+export function useTeams(options = {}) {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['teams'],
+    queryKey: ['teams', orgSlug],
     queryFn: () => teamsApi.getAll().then(r => r.data),
+    ...options
   });
 }
 
@@ -70,8 +86,9 @@ export function useCreateTeam() {
 export const useDistricts = useTeams;
 
 export function useSettings(options = {}) {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['settings'],
+    queryKey: ['settings', orgSlug],
     queryFn: () => settingsApi.get().then(r => r.data),
     ...options
   });
@@ -97,10 +114,12 @@ export function useResetDatabase() {
   });
 }
 
-export function useVenues() {
+export function useVenues(options = {}) {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['venues'],
+    queryKey: ['venues', orgSlug],
     queryFn: () => venuesApi.getAll().then(r => r.data),
+    ...options
   });
 }
 
@@ -125,8 +144,9 @@ export function useDeleteVenue() {
 }
 
 export function useSports(options = {}) {
+  const orgSlug = getResolvedOrgSlug() || 'none';
   return useQuery({
-    queryKey: ['sports'],
+    queryKey: ['sports', orgSlug],
     queryFn: () => sportsApi.getAll().then(r => r.data),
     ...options
   });

@@ -54,17 +54,23 @@ export function useMobileOfflineSync() {
       setSyncProgress(`Syncing item ${i + 1} of ${pending.length}...`);
 
       try {
-        const res = await axios.patch(
-          `${API_BASE}/scores/${item.fixture_id}`,
-          {
-            score_a: item.score_a,
-            score_b: item.score_b,
-            playerId: item.player_id,
-            pointsScored: item.points_scored,
-            requestId: item.uuid, // Idempotency protection
-          },
-          { headers }
-        );
+        const payload = {
+          score_a: item.score_a,
+          score_b: item.score_b,
+          status: item.status_target || 'completed',
+          score_details: item.score_details || undefined,
+          winner_id: item.winner_id || undefined,
+          playerId: item.player_id,
+          pointsScored: item.points_scored,
+          requestId: item.uuid, // Idempotency protection
+        };
+
+        const endpoint = item.is_correction
+          ? `${API_BASE}/scores/${item.fixture_id}/correct`
+          : `${API_BASE}/scores/${item.fixture_id}`;
+        const method = item.is_correction ? 'post' : 'patch';
+
+        const res = await axios[method](endpoint, payload, { headers });
 
         if (res.status === 200) {
           await updateQueueStatus(item.id, 'synced');
@@ -116,10 +122,13 @@ export function useMobileOfflineSync() {
   return {
     isOnline,
     syncing,
+    isSyncing: syncing,
     syncProgress,
     queueItems,
+    queueHistory: queueItems,
     pendingCount,
     loadQueueData,
-    syncPendingQueue
+    syncPendingQueue,
+    triggerSync: syncPendingQueue
   };
 }

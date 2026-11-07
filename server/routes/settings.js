@@ -81,6 +81,16 @@ router.get('/', async (req, res) => {
       console.error('Error parsing points_allocation:', err);
     }
 
+    // Parse relay_points_allocation safely
+    let relayPointsAllocation = null;
+    try {
+      if (settings.relay_points_allocation) {
+        relayPointsAllocation = JSON.parse(settings.relay_points_allocation);
+      }
+    } catch (err) {
+      console.error('Error parsing relay_points_allocation:', err);
+    }
+
     res.json({
       org_name: orgName,
       event_title: eventTitle,
@@ -93,6 +103,7 @@ router.get('/', async (req, res) => {
       enable_tv_post_event_beam: settings.enable_tv_post_event_beam !== 'false',
       tv_layout_mode: settings.tv_layout_mode || 'auto',
       points_allocation: pointsAllocation,
+      relay_points_allocation: relayPointsAllocation,
       billing: {
         status,
         expires_at: expiresAt ? expiresAt.toISOString() : null,
@@ -117,7 +128,7 @@ router.get('/', async (req, res) => {
 // POST /api/settings
 router.post('/', authMiddleware, async (req, res) => {
   try {
-    const { org_name, event_title, enable_player_registration, enable_tv_adverts, enable_tv_post_event_beam, tv_layout_mode, points_allocation } = req.body;
+    const { org_name, event_title, enable_player_registration, enable_tv_adverts, enable_tv_post_event_beam, tv_layout_mode, points_allocation, relay_points_allocation } = req.body;
     if (org_name !== undefined) {
       await query(
         "INSERT INTO settings (organization_id, key, value) VALUES ($1, 'org_name', $2) ON CONFLICT (organization_id, key) DO UPDATE SET value = $2",
@@ -172,6 +183,20 @@ router.post('/', authMiddleware, async (req, res) => {
       } else {
         await query(
           "DELETE FROM settings WHERE organization_id = $1 AND key = 'points_allocation'",
+          [req.orgId]
+        );
+      }
+    }
+    if (relay_points_allocation !== undefined) {
+      const json = relay_points_allocation ? JSON.stringify(relay_points_allocation) : null;
+      if (json) {
+        await query(
+          "INSERT INTO settings (organization_id, key, value) VALUES ($1, 'relay_points_allocation', $2) ON CONFLICT (organization_id, key) DO UPDATE SET value = $2",
+          [req.orgId, json]
+        );
+      } else {
+        await query(
+          "DELETE FROM settings WHERE organization_id = $1 AND key = 'relay_points_allocation'",
           [req.orgId]
         );
       }

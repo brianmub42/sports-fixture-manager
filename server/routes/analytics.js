@@ -7,61 +7,139 @@ const router = Router();
 router.get('/', async (req, res) => {
   try {
     const { sport } = req.query;
-    
+
+    const orgSportsRes = await query(
+      'SELECT id, name, scoring_type, scoring_system FROM sports WHERE organization_id = $1',
+      [req.orgId]
+    );
+    const orgSports = orgSportsRes.rows;
+    const isPlacementSportRow = (s) =>
+      s.scoring_type === 'placement' || s.scoring_system === 'placement';
+
+    const hasPlacementSports = orgSports.some(isPlacementSportRow);
+    const hasMatchSports = orgSports.some(s => !isPlacementSportRow(s));
+
     let scoringType = 'points';
+    let scoringSystem = 'standard_points';
     let targetSportId = null;
+    let reportMode = 'match';
+
     if (sport && sport !== 'All') {
-      const spRes = await query('SELECT id, scoring_type FROM sports WHERE name = $1 AND organization_id = $2', [sport, req.orgId]);
-      if (spRes.rows.length > 0) {
-        scoringType = spRes.rows[0].scoring_type;
-        targetSportId = spRes.rows[0].id;
+      const spObj = orgSports.find(s => s.name === sport);
+      if (spObj) {
+        scoringType = isPlacementSportRow(spObj) ? 'placement' : spObj.scoring_type;
+        scoringSystem = spObj.scoring_system || (scoringType === 'placement' ? 'placement' : 'standard_points');
+        targetSportId = spObj.id;
+        reportMode = scoringType === 'placement' ? 'placement' : 'match';
+      }
+    } else {
+      if (hasPlacementSports && !hasMatchSports) {
+        scoringType = 'placement';
+        scoringSystem = 'placement';
+        reportMode = 'placement';
+      } else if (hasPlacementSports && hasMatchSports) {
+        reportMode = 'hybrid';
+      } else {
+        reportMode = 'match';
       }
     }
 
     let teamMetrics = [];
     let topScorers = [];
+    let topIndividualMedalists = [];
     let records = {
       biggestBlowout: null,
       highestScoring: null,
       lowestScoring: null
     };
 
+    // Helper to fetch top individual medalists across placement events
+    const fetchTopIndividualMedalists = async (sportIdFilter = null) => {
+      const params = [req.orgId];
+      let sportClause = '';
+      if (sportIdFilter) {
+        params.push(sportIdFilter);
+        sportClause = 'AND ae.sport_id = $2';
+      }
+      const medalistsRes = await query(`
+        SELECT
+          MIN(ar.id) as id,
+          MAX(TRIM(ar.athlete_name)) as name,
+          t.id as team_id,
+          t.name as team_name,
+          t.code as team_code,
+          t.color as team_color,
+          t.logo_url as team_logo,
+          SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END)::int as gold,
+          SUM(CASE WHEN ar.placement = 2 THEN 1 ELSE 0 END)::int as silver,
+          SUM(CASE WHEN ar.placement = 3 THEN 1 ELSE 0 END)::int as bronze,
+          COUNT(*)::int as total_medals,
+          COALESCE(SUM(ar.points), 0)::int as total_points
+        FROM athletics_results ar
+        JOIN athletics_events ae ON ar.event_id = ae.id
+        JOIN teams t ON ar.team_id = t.id
+        WHERE ae.organization_id = $1
+          AND ae.status = 'completed'
+          AND (ar.status IS NULL OR UPPER(ar.status) = 'OK')
+          AND ar.placement IN (1, 2, 3)
+          AND TRIM(COALESCE(ar.athlete_name, '')) <> ''
+          ${sportClause}
+        GROUP BY t.id, t.name, t.code, t.color, t.logo_url, LOWER(TRIM(ar.athlete_name))
+        ORDER BY gold DESC, silver DESC, bronze DESC, total_points DESC, name ASC
+        LIMIT 15
+      `, params);
+      return medalistsRes.rows;
+    };
+
     if (scoringType === 'placement') {
-      // 1. Placement sport metrics
+      // Placement sport metrics (either a single placement sport OR 'All' when tournament is placement-only)
+      const placementParams = targetSportId ? [req.orgId, targetSportId] : [req.orgId];
+      const sportFilterSql = targetSportId ? 'AND ae.sport_id = $2' : '';
+
       const teamMetricsRes = await query(`
+        WITH valid_results AS (
+          SELECT ar.team_id, ar.event_id, ar.placement, ar.points
+          FROM athletics_results ar
+          JOIN athletics_events ae ON ar.event_id = ae.id
+          WHERE ae.organization_id = $1
+            AND ae.status = 'completed'
+            AND (ar.status IS NULL OR UPPER(ar.status) = 'OK')
+            ${sportFilterSql}
+        )
         SELECT 
           t.id, t.code, t.name, t.color, t.logo_url,
-          COUNT(DISTINCT ae.id)::int as played,
-          COALESCE(SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END), 0)::int as won,
+          COUNT(DISTINCT vr.event_id)::int as events_entered,
+          COUNT(DISTINCT vr.event_id)::int as played,
+          COALESCE(SUM(CASE WHEN vr.placement = 1 THEN 1 ELSE 0 END), 0)::int as gold,
+          COALESCE(SUM(CASE WHEN vr.placement = 2 THEN 1 ELSE 0 END), 0)::int as silver,
+          COALESCE(SUM(CASE WHEN vr.placement = 3 THEN 1 ELSE 0 END), 0)::int as bronze,
+          COALESCE(SUM(CASE WHEN vr.placement IN (1, 2, 3) THEN 1 ELSE 0 END), 0)::int as total_medals,
+          COALESCE(SUM(CASE WHEN vr.placement = 1 THEN 1 ELSE 0 END), 0)::int as won,
           0::int as drawn,
-          COALESCE(SUM(CASE WHEN ar.placement > 1 THEN 1 ELSE 0 END), 0)::int as lost,
-          COALESCE(SUM(ar.points), 0)::int as pf,
+          0::int as lost,
+          COALESCE(SUM(vr.points), 0)::int as pf,
+          COALESCE(SUM(vr.points), 0)::int as points,
           0::int as pa,
-          COALESCE(SUM(ar.points), 0)::int as point_diff
+          COALESCE(SUM(vr.points), 0)::int as point_diff
         FROM teams t
-        LEFT JOIN athletics_results ar ON t.id = ar.team_id
-        LEFT JOIN athletics_events ae ON ar.event_id = ae.id 
-          AND ae.status = 'completed'
-          AND ae.organization_id = $1
-          AND ae.sport_id = $2
+        LEFT JOIN valid_results vr ON t.id = vr.team_id
         WHERE t.organization_id = $1
         GROUP BY t.id, t.code, t.name, t.color, t.logo_url
-        ORDER BY pf DESC, won DESC, t.code ASC
-      `, [req.orgId, targetSportId]);
+        ORDER BY pf DESC, gold DESC, silver DESC, bronze DESC, t.code ASC
+      `, placementParams);
       teamMetrics = teamMetricsRes.rows;
 
-      // No individual goals or records exist for placement events
       topScorers = [];
+      topIndividualMedalists = await fetchTopIndividualMedalists(targetSportId);
     } else {
-      // Points-based or 'All'
-      // 1. Query points-based metrics
+      // Points-based or Hybrid 'All'
       let teamMetricsSql = `
         SELECT 
           t.id, t.code, t.name, t.color, t.logo_url,
           COUNT(f.id)::int as played,
-          SUM(CASE WHEN f.winner_id = t.id THEN 1 ELSE 0 END)::int as won,
-          SUM(CASE WHEN f.status = 'draw' THEN 1 ELSE 0 END)::int as drawn,
-          SUM(CASE WHEN (f.status = 'completed' AND f.winner_id != t.id) THEN 1 ELSE 0 END)::int as lost,
+          COALESCE(SUM(CASE WHEN f.winner_id = t.id THEN 1 ELSE 0 END), 0)::int as won,
+          COALESCE(SUM(CASE WHEN f.status = 'draw' THEN 1 ELSE 0 END), 0)::int as drawn,
+          COALESCE(SUM(CASE WHEN (f.status = 'completed' AND f.winner_id != t.id) THEN 1 ELSE 0 END), 0)::int as lost,
           COALESCE(SUM(CASE WHEN f.team_a_id = t.id THEN f.score_a ELSE f.score_b END), 0)::int as pf,
           COALESCE(SUM(CASE WHEN f.team_a_id = t.id THEN f.score_b ELSE f.score_a END), 0)::int as pa,
           COALESCE(SUM(CASE WHEN f.team_a_id = t.id THEN f.score_a ELSE f.score_b END) - SUM(CASE WHEN f.team_a_id = t.id THEN f.score_b ELSE f.score_a END), 0)::int as point_diff
@@ -91,19 +169,26 @@ router.get('/', async (req, res) => {
       teamMetrics = teamMetricsRes.rows;
 
       if (!sport || sport === 'All') {
-        // Fetch placement-based sport stats to aggregate under 'All'
+        // Fetch placement-based sport stats to enrich 'All' in hybrid tournaments without corrupting match W/L
         const placementMetricsRes = await query(`
+          WITH valid_results AS (
+            SELECT ar.team_id, ar.event_id, ar.placement, ar.points
+            FROM athletics_results ar
+            JOIN athletics_events ae ON ar.event_id = ae.id
+            WHERE ae.organization_id = $1
+              AND ae.status = 'completed'
+              AND (ar.status IS NULL OR UPPER(ar.status) = 'OK')
+          )
           SELECT 
             t.code,
-            COUNT(DISTINCT ae.id)::int as played,
-            COALESCE(SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END), 0)::int as won,
-            COALESCE(SUM(CASE WHEN ar.placement > 1 THEN 1 ELSE 0 END), 0)::int as lost,
-            COALESCE(SUM(ar.points), 0)::int as pf
+            COUNT(DISTINCT vr.event_id)::int as events_entered,
+            COALESCE(SUM(CASE WHEN vr.placement = 1 THEN 1 ELSE 0 END), 0)::int as gold,
+            COALESCE(SUM(CASE WHEN vr.placement = 2 THEN 1 ELSE 0 END), 0)::int as silver,
+            COALESCE(SUM(CASE WHEN vr.placement = 3 THEN 1 ELSE 0 END), 0)::int as bronze,
+            COALESCE(SUM(CASE WHEN vr.placement IN (1, 2, 3) THEN 1 ELSE 0 END), 0)::int as total_medals,
+            COALESCE(SUM(vr.points), 0)::int as placement_points
           FROM teams t
-          LEFT JOIN athletics_results ar ON t.id = ar.team_id
-          LEFT JOIN athletics_events ae ON ar.event_id = ae.id 
-            AND ae.status = 'completed'
-            AND ae.organization_id = $1
+          LEFT JOIN valid_results vr ON t.id = vr.team_id
           WHERE t.organization_id = $1
           GROUP BY t.code
         `, [req.orgId]);
@@ -113,34 +198,32 @@ router.get('/', async (req, res) => {
           placementMap[r.code] = r;
         });
 
-        // Merge points-based and placement-based stats
         teamMetrics = teamMetrics.map(t => {
           const pm = placementMap[t.code];
           if (pm) {
-            const played = t.played + pm.played;
-            const won = t.won + pm.won;
-            const lost = t.lost + pm.lost;
-            const pf = t.pf + pm.pf;
-            const pa = t.pa;
-            const point_diff = pf - pa;
             return {
               ...t,
-              played,
-              won,
-              lost,
-              pf,
-              pa,
-              point_diff
+              events_entered: pm.events_entered,
+              gold: pm.gold,
+              silver: pm.silver,
+              bronze: pm.bronze,
+              total_medals: pm.total_medals,
+              placement_points: pm.placement_points
             };
           }
           return t;
         });
+
+        if (hasPlacementSports) {
+          topIndividualMedalists = await fetchTopIndividualMedalists(null);
+        }
       }
 
       // Sort by wins and point diff
       teamMetrics.sort((a, b) => {
         if (b.won !== a.won) return b.won - a.won;
-        return b.point_diff - a.point_diff;
+        if (b.point_diff !== a.point_diff) return b.point_diff - a.point_diff;
+        return (b.total_medals || 0) - (a.total_medals || 0);
       });
 
       // Query Records (Biggest Blowout, etc.)
@@ -231,8 +314,11 @@ router.get('/', async (req, res) => {
     }
 
     res.json({
+      reportMode,
+      scoringSystem,
       teamMetrics,
       topScorers,
+      topIndividualMedalists,
       records
     });
   } catch (err) {

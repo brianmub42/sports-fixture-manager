@@ -3,6 +3,18 @@ import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import io from 'socket.io-client';
 import { useMobileTheme, MobileThemeToggle } from '../../contexts/MobileThemeContext';
+import {
+  cleanPlacementEventName,
+  formatPlacementCell,
+  isHeadToHeadMatchFixture,
+  resolveSportScoringMode
+} from '../../../utils/tournamentReports.js';
+import {
+  detectSportScoringSystem,
+  hasRecordedMatchScore,
+  formatMatchScoreInline,
+  formatMatchScoreSubline
+} from '../../../utils/sportScoringUtils.js';
 
 export default function MobileViewerEvent() {
   const { eventSlug } = useParams();
@@ -81,12 +93,32 @@ export default function MobileViewerEvent() {
         axios.get(`/api/public/events/${eventSlug}/feed`).catch(() => ({ data: { feed: [], stories: [] } })),
       ]);
 
-      setEventDetails(infoRes.data);
-      setLogStandings(logRes.data?.log || logRes.data || []);
-      setSportsStandings(logRes.data?.sports || {});
+      const infoData = infoRes.data;
+      setEventDetails(infoData);
+      setLogStandings(Array.isArray(logRes.data) ? logRes.data : (logRes.data?.log || []));
       setFixtures(fixRes.data || []);
       setFeedPosts(feedRes.data?.feed || []);
       setStories(feedRes.data?.stories || []);
+
+      // Fetch per-sport standings so the Sports Table tab adapts cleanly to each sport
+      const orgSports = Array.isArray(infoData?.sports) ? infoData.sports : [];
+      if (orgSports.length > 0) {
+        const perSportEntries = await Promise.all(
+          orgSports.map(async (sp) => {
+            try {
+              const sRes = await axios.get(`/api/public/events/${eventSlug}/standings`, {
+                params: { sport: sp.name }
+              });
+              return [sp.name, { sport: sp, rows: Array.isArray(sRes.data) ? sRes.data : [] }];
+            } catch {
+              return [sp.name, { sport: sp, rows: [] }];
+            }
+          })
+        );
+        setSportsStandings(Object.fromEntries(perSportEntries));
+      } else {
+        setSportsStandings(logRes.data?.sports || {});
+      }
 
       // Latest results
       try {
@@ -920,11 +952,15 @@ export default function MobileViewerEvent() {
                       />
                       <div>
                         <div style={{ fontSize: '14px', fontWeight: 800, color: colors.text }}>
-                          {r.teamName}
+                          {r.athleteName || r.athlete_name || r.teamName}
                         </div>
-                        {r.teamCode && (
+                        {(r.athleteName || r.athlete_name) ? (
+                          <div style={{ fontSize: '11px', color: colors.textMuted }}>
+                            {r.teamName}{r.teamCode ? ` (${r.teamCode})` : ''}
+                          </div>
+                        ) : r.teamCode ? (
                           <div style={{ fontSize: '11px', color: colors.textMuted }}>{r.teamCode}</div>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
@@ -1008,9 +1044,14 @@ export default function MobileViewerEvent() {
                         </span>
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                        {((team.gold || 0) + (team.silver || 0) + (team.bronze || 0)) > 0 && (
+                          <span style={{ fontSize: '11px', fontWeight: 700, color: colors.textMuted }}>
+                            🥇{team.gold || 0} 🥈{team.silver || 0} 🥉{team.bronze || 0}
+                          </span>
+                        )}
                         <span style={{ fontSize: '13px', fontWeight: 800, color: colors.primary }}>
-                          {team.points || team.total || 0} pts
+                          {team.points ?? team.total ?? 0} pts
                         </span>
                         <button
                           onClick={() => (isFollowed ? unfollowTeam() : teamId && followTeam(team))}
@@ -1047,49 +1088,143 @@ export default function MobileViewerEvent() {
             }}
           >
             <h3 style={{ fontSize: '14px', fontWeight: 800, color: colors.text, margin: '0 0 14px' }}>
-              Sport Category Standings
+              Sport Standings &amp; Medal Tables
             </h3>
 
             {Object.keys(sportsStandings).length === 0 ? (
               <p style={{ color: colors.textMuted, fontSize: '13px', textAlign: 'center', padding: '30px 0' }}>
-                No category breakdown recorded yet.
+                No sport standings recorded yet.
               </p>
             ) : (
-              Object.keys(sportsStandings).map((sportKey) => (
-                <div key={sportKey} style={{ marginBottom: '18px' }}>
-                  <h4 style={{ fontSize: '13px', fontWeight: 800, color: colors.primary, margin: '0 0 8px' }}>
-                    {sportKey}
-                  </h4>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {(sportsStandings[sportKey] || []).map((t, idx) => (
-                      <div
-                        key={t.team_id || idx}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          padding: '8px 10px',
-                          borderRadius: '8px',
-                          backgroundColor: isDark ? '#0f172a' : '#f8fafc',
-                          fontSize: '12px',
-                        }}
-                      >
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <span style={{ fontWeight: 800, color: colors.textMuted }}>{idx + 1}</span>
-                          <span style={{ fontWeight: 700, color: colors.text }}>{t.team_name}</span>
-                        </div>
-                        <span style={{ fontWeight: 800, color: colors.primary }}>
-                          {t.points || t.total || 0} pts
-                        </span>
-                      </div>
-                    ))}
+              Object.keys(sportsStandings).map((sportKey) => {
+                const rawEntry = sportsStandings[sportKey];
+                const rows = Array.isArray(rawEntry) ? rawEntry : (rawEntry?.rows || []);
+                const sportMeta = Array.isArray(rawEntry) ? { name: sportKey } : (rawEntry?.sport || { name: sportKey });
+                const isPlacementMode = resolveSportScoringMode(sportMeta, rows) === 'placement';
+                const sportSystem = isPlacementMode ? 'placement' : detectSportScoringSystem(sportKey, sportMeta);
+
+                return (
+                  <div key={sportKey} style={{ marginBottom: '20px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <h4 style={{ fontSize: '13px', fontWeight: 800, color: colors.primary, margin: 0 }}>
+                        {sportKey}
+                      </h4>
+                      <span style={{ fontSize: '10px', fontWeight: 700, color: colors.textMuted, textTransform: 'uppercase' }}>
+                        {isPlacementMode
+                          ? 'Medal Table'
+                          : sportSystem === 'sets_games'
+                          ? 'Sets & Games'
+                          : sportSystem === 'cricket_runs'
+                          ? 'Cricket NRR'
+                          : 'League Table'}
+                      </span>
+                    </div>
+
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                        <thead>
+                          <tr style={{ borderBottom: `1px solid ${colors.border}`, color: colors.textMuted, fontSize: '10px', textTransform: 'uppercase' }}>
+                            <th style={{ padding: '6px 4px', textAlign: 'center' }}>#</th>
+                            <th style={{ padding: '6px 6px', textAlign: 'left' }}>Team</th>
+                            {isPlacementMode ? (
+                              <>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>🥇</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>🥈</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>🥉</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>Med</th>
+                              </>
+                            ) : sportSystem === 'sets_games' ? (
+                              <>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>P</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>W</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>L</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>SW-SL</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>S+/-</th>
+                              </>
+                            ) : sportSystem === 'cricket_runs' ? (
+                              <>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>P</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>W</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>T</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>L</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>NRR</th>
+                              </>
+                            ) : (
+                              <>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>P</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>W</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>D</th>
+                                <th style={{ padding: '6px 4px', textAlign: 'center' }}>L</th>
+                              </>
+                            )}
+                            <th style={{ padding: '6px 4px', textAlign: 'right', color: colors.primary }}>Pts</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((t, idx) => {
+                            const g = t.gold ?? t.gold_count ?? 0;
+                            const s = t.silver ?? t.silver_count ?? 0;
+                            const b = t.bronze ?? t.bronze_count ?? 0;
+                            const med = t.medals ?? (g + s + b);
+                            const sDiff = t.sets_diff ?? ((t.sets_won ?? 0) - (t.sets_lost ?? 0));
+                            return (
+                              <tr key={t.id || t.code || idx} style={{ borderBottom: `1px solid ${colors.border}` }}>
+                                <td style={{ padding: '8px 4px', textAlign: 'center', fontWeight: 800, color: colors.textMuted }}>{idx + 1}</td>
+                                <td style={{ padding: '8px 6px', fontWeight: 700, color: colors.text }}>{t.name || t.team_name}</td>
+                                {isPlacementMode ? (
+                                  <>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', fontWeight: 700, color: colors.text }}>{g}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', fontWeight: 700, color: colors.text }}>{s}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', fontWeight: 700, color: colors.text }}>{b}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', fontWeight: 800, color: '#d97706' }}>{med}</td>
+                                  </>
+                                ) : sportSystem === 'sets_games' ? (
+                                  <>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.played ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.won ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.lost ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', fontFamily: 'monospace', color: colors.text }}>
+                                      {t.sets_won ?? 0}-{t.sets_lost ?? 0}
+                                    </td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', fontFamily: 'monospace', color: colors.text }}>
+                                      {sDiff > 0 ? `+${sDiff}` : sDiff}
+                                    </td>
+                                  </>
+                                ) : sportSystem === 'cricket_runs' ? (
+                                  <>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.played ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.won ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.tied ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.lost ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', fontFamily: 'monospace', fontSize: '11px', color: colors.primary }}>
+                                      {t.nrr_formatted || (t.nrr !== undefined ? Number(t.nrr).toFixed(3) : '0.000')}
+                                    </td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.played ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.won ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.drawn ?? 0}</td>
+                                    <td style={{ padding: '8px 4px', textAlign: 'center', color: colors.text }}>{t.lost ?? 0}</td>
+                                  </>
+                                )}
+                                <td style={{ padding: '8px 4px', textAlign: 'right', fontWeight: 900, color: colors.primary }}>
+                                  {t.points ?? t.total ?? 0}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
 
-        {/* Schedules / Fixtures Tab */}
+        {/* Schedules / Events Tab */}
         {activeTab === 'fixtures' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {fixtures.length === 0 ? (
@@ -1103,53 +1238,105 @@ export default function MobileViewerEvent() {
                   border: `1px solid ${colors.border}`,
                 }}
               >
-                No fixtures scheduled yet.
+                No events or fixtures scheduled yet.
               </div>
             ) : (
-              fixtures.map((f) => (
-                <div
-                  key={f.id}
-                  style={{
-                    backgroundColor: colors.card,
-                    borderRadius: '14px',
-                    padding: '14px',
-                    border: `1px solid ${colors.border}`,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: colors.textMuted, marginBottom: '8px' }}>
-                    <span style={{ fontWeight: 700, color: colors.primary }}>{f.sport_name}</span>
-                    <span>{f.round || 'Regular'}</span>
-                  </div>
+              fixtures.map((f) => {
+                const isPlacementItem = !isHeadToHeadMatchFixture(f);
+                const category = f.event_category || f.round || '';
+                const cleanTitle = cleanPlacementEventName(f.event_name || f.team_a_name || 'Event', category);
+                const timeStr = f.scheduled_at
+                  ? new Date(f.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  : '';
+                const podiumArr = Array.isArray(f.podium_results) ? f.podium_results : [];
 
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 0' }}>
-                    <div style={{ fontSize: '14px', fontWeight: 700, color: colors.text, flex: 1 }}>
-                      {f.team_a_name}
+                return (
+                  <div
+                    key={f.id}
+                    style={{
+                      backgroundColor: colors.card,
+                      borderRadius: '14px',
+                      padding: '14px',
+                      border: `1px solid ${colors.border}`,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: colors.textMuted, marginBottom: '8px' }}>
+                      <span style={{ fontWeight: 700, color: colors.primary }}>
+                        {f.sport_name}{category ? ` · ${category}` : ''}
+                      </span>
+                      <span>{timeStr || (f.status || 'upcoming').toUpperCase()}</span>
                     </div>
-                    <div
-                      style={{
-                        padding: '4px 12px',
-                        borderRadius: '8px',
-                        backgroundColor: isDark ? '#0f172a' : '#f1f5f9',
-                        fontWeight: 900,
-                        fontSize: '14px',
-                        color: colors.text,
-                        margin: '0 8px',
-                      }}
-                    >
-                      {f.status === 'completed' || f.status === 'draw'
-                        ? `${f.score_a} - ${f.score_b}`
-                        : 'vs'}
-                    </div>
-                    <div style={{ fontSize: '14px', fontWeight: 700, color: colors.text, flex: 1, textAlign: 'right' }}>
-                      {f.team_b_name}
-                    </div>
-                  </div>
 
-                  <div style={{ fontSize: '11px', color: colors.textMuted, marginTop: '6px' }}>
-                    📍 {f.venue_name || 'Main Arena'}
+                    {isPlacementItem ? (
+                      <div>
+                        <div style={{ fontSize: '14px', fontWeight: 800, color: colors.text, marginBottom: '6px' }}>
+                          {cleanTitle}
+                        </div>
+                        {podiumArr.length > 0 ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '11px', fontWeight: 700 }}>
+                            <span style={{ padding: '3px 8px', borderRadius: '8px', backgroundColor: isDark ? '#78350f40' : '#fef3c7', color: isDark ? '#fbbf24' : '#92400e' }}>
+                              🥇 {formatPlacementCell(podiumArr, 1, { includePoints: false })}
+                            </span>
+                            {formatPlacementCell(podiumArr, 2, { includePoints: false }) !== '—' && (
+                              <span style={{ padding: '3px 8px', borderRadius: '8px', backgroundColor: isDark ? '#1e293b' : '#f1f5f9', color: colors.text }}>
+                                🥈 {formatPlacementCell(podiumArr, 2, { includePoints: false })}
+                              </span>
+                            )}
+                            {formatPlacementCell(podiumArr, 3, { includePoints: false }) !== '—' && (
+                              <span style={{ padding: '3px 8px', borderRadius: '8px', backgroundColor: isDark ? '#78350f25' : '#ffedd5', color: isDark ? '#fb923c' : '#9a3412' }}>
+                                🥉 {formatPlacementCell(podiumArr, 3, { includePoints: false })}
+                              </span>
+                            )}
+                          </div>
+                        ) : f.team_b_name ? (
+                          <div style={{ fontSize: '12px', fontWeight: 700, color: colors.primary }}>
+                            {f.team_b_name}
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '11px', fontWeight: 600, color: colors.textMuted }}>
+                            Scheduled Event
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div style={{ padding: '6px 0' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <div style={{ fontSize: '14px', fontWeight: 700, color: colors.text, flex: 1 }}>
+                            {f.team_a_name}
+                          </div>
+                          <div
+                            style={{
+                              padding: '4px 10px',
+                              borderRadius: '8px',
+                              backgroundColor: isDark ? '#0f172a' : '#f1f5f9',
+                              fontWeight: 900,
+                              fontSize: '13px',
+                              fontFamily: 'monospace',
+                              color: colors.text,
+                              margin: '0 8px',
+                              textAlign: 'center',
+                            }}
+                          >
+                            {hasRecordedMatchScore(f) ? formatMatchScoreInline(f) : 'vs'}
+                          </div>
+                          <div style={{ fontSize: '14px', fontWeight: 700, color: colors.text, flex: 1, textAlign: 'right' }}>
+                            {f.team_b_name}
+                          </div>
+                        </div>
+                        {formatMatchScoreSubline(f) && (
+                          <div style={{ textAlign: 'center', fontSize: '11px', fontWeight: 700, color: colors.primary, marginTop: '4px' }}>
+                            {formatMatchScoreSubline(f)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div style={{ fontSize: '11px', color: colors.textMuted, marginTop: '8px' }}>
+                      📍 {f.venue_name || 'Main Arena'}
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}

@@ -166,6 +166,11 @@ export default function MobileScorekeeperSync() {
 
                 <div style={{ fontSize: '14px', fontWeight: 700, color: colors.text, marginBottom: '6px' }}>
                   Proposed Score: {item.score_a} - {item.score_b}
+                  {item.score_details?.summary && (
+                    <span style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: colors.textMuted, marginTop: '2px' }}>
+                      {item.score_details.summary}
+                    </span>
+                  )}
                 </div>
 
                 {item.status === 'conflict' && item.conflict_reason && (

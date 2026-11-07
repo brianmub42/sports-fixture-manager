@@ -24,6 +24,10 @@ conn.on('ready', () => {
     const filesToUpload = [
       // Server files
       {
+        local: path.join(projectRoot, 'server', 'server.js'),
+        remote: '/var/www/sports-fixture-manager/server/server.js'
+      },
+      {
         local: path.join(projectRoot, 'server', 'db-patch.js'),
         remote: '/var/www/sports-fixture-manager/server/db-patch.js'
       },
@@ -38,6 +42,14 @@ conn.on('ready', () => {
       {
         local: path.join(projectRoot, 'server', 'middleware', 'tenant.js'),
         remote: '/var/www/sports-fixture-manager/server/middleware/tenant.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'routes', 'analytics.js'),
+        remote: '/var/www/sports-fixture-manager/server/routes/analytics.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'routes', 'athletics.js'),
+        remote: '/var/www/sports-fixture-manager/server/routes/athletics.js'
       },
       {
         local: path.join(projectRoot, 'server', 'routes', 'auth.js'),
@@ -67,8 +79,48 @@ conn.on('ready', () => {
         local: path.join(projectRoot, 'server', 'routes', 'sports.js'),
         remote: '/var/www/sports-fixture-manager/server/routes/sports.js'
       },
+      {
+        local: path.join(projectRoot, 'server', 'routes', 'settings.js'),
+        remote: '/var/www/sports-fixture-manager/server/routes/settings.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'routes', 'generate.js'),
+        remote: '/var/www/sports-fixture-manager/server/routes/generate.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'routes', 'upload.js'),
+        remote: '/var/www/sports-fixture-manager/server/routes/upload.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'routes', 'media.js'),
+        remote: '/var/www/sports-fixture-manager/server/routes/media.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'routes', 'reports.js'),
+        remote: '/var/www/sports-fixture-manager/server/routes/reports.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'lib', 'sportClassifier.js'),
+        remote: '/var/www/sports-fixture-manager/server/lib/sportClassifier.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'lib', 'scoringEngine.js'),
+        remote: '/var/www/sports-fixture-manager/server/lib/scoringEngine.js'
+      },
+      {
+        local: path.join(projectRoot, 'server', 'services', 'notificationService.js'),
+        remote: '/var/www/sports-fixture-manager/server/services/notificationService.js'
+      },
 
-      // Client core & components
+      // Client core, hooks & components
+      {
+        local: path.join(projectRoot, 'client', 'vite.config.js'),
+        remote: '/var/www/sports-fixture-manager/client/vite.config.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'main.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/main.jsx'
+      },
       {
         local: path.join(projectRoot, 'client', 'src', 'App.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/App.jsx'
@@ -76,6 +128,18 @@ conn.on('ready', () => {
       {
         local: path.join(projectRoot, 'client', 'src', 'api.js'),
         remote: '/var/www/sports-fixture-manager/client/src/api.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'hooks', 'useAthletics.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/hooks/useAthletics.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'hooks', 'useFixtures.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/hooks/useFixtures.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'hooks', 'useStandings.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/hooks/useStandings.js'
       },
       {
         local: path.join(projectRoot, 'client', 'src', 'components', 'Layout.jsx'),
@@ -93,6 +157,14 @@ conn.on('ready', () => {
         local: path.join(projectRoot, 'client', 'src', 'components', 'TournamentSwitcher.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/components/TournamentSwitcher.jsx'
       },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'components', 'ScoringFormatsModal.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/components/ScoringFormatsModal.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'components', 'CustomReportBuilderModal.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/components/CustomReportBuilderModal.jsx'
+      },
 
       // Client contexts
       {
@@ -105,6 +177,26 @@ conn.on('ready', () => {
       },
 
       // Client pages
+      {
+        local: path.join(projectRoot, 'client', 'src', 'pages', 'Analytics.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/pages/Analytics.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'pages', 'AthleticsPage.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/pages/AthleticsPage.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'pages', 'Fixtures.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/pages/Fixtures.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'pages', 'GeneratePage.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/pages/GeneratePage.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'pages', 'LiveScores.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/pages/LiveScores.jsx'
+      },
       {
         local: path.join(projectRoot, 'client', 'src', 'pages', 'Login.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/pages/Login.jsx'
@@ -125,11 +217,27 @@ conn.on('ready', () => {
         local: path.join(projectRoot, 'client', 'src', 'pages', 'ReportsPage.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/pages/ReportsPage.jsx'
       },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'pages', 'TvMode.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/pages/TvMode.jsx'
+      },
 
       // Client utils
       {
+        local: path.join(projectRoot, 'client', 'src', 'utils', 'pdfExport.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/utils/pdfExport.js'
+      },
+      {
         local: path.join(projectRoot, 'client', 'src', 'utils', 'tournamentReports.js'),
         remote: '/var/www/sports-fixture-manager/client/src/utils/tournamentReports.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'utils', 'sportScoringUtils.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/utils/sportScoringUtils.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'utils', 'customReportEngine.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/utils/customReportEngine.js'
       },
 
       // Public viewer page
@@ -138,7 +246,39 @@ conn.on('ready', () => {
         remote: '/var/www/sports-fixture-manager/client/src/pages/PublicWatchPage.jsx'
       },
 
-      // Mobile app viewer
+      // Mobile app viewer & scorekeeper
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'contexts', 'MobileAuthContext.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/contexts/MobileAuthContext.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'services', 'mobileOfflineDb.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/services/mobileOfflineDb.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'hooks', 'useMobileOfflineSync.js'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/hooks/useMobileOfflineSync.js'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'pages', 'MobileLogin.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/pages/MobileLogin.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'pages', 'scorekeeper', 'MobileScorekeeperFixtures.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/pages/scorekeeper/MobileScorekeeperFixtures.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'pages', 'scorekeeper', 'MobileScorekeeperSync.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/pages/scorekeeper/MobileScorekeeperSync.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'pages', 'scorekeeper', 'MobileScorekeeperSettings.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/pages/scorekeeper/MobileScorekeeperSettings.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'pages', 'scorekeeper', 'MobileScorekeeperStandings.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/mobile-app/pages/scorekeeper/MobileScorekeeperStandings.jsx'
+      },
       {
         local: path.join(projectRoot, 'client', 'src', 'mobile-app', 'pages', 'viewer', 'MobileViewerEvent.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/mobile-app/pages/viewer/MobileViewerEvent.jsx'
@@ -186,6 +326,7 @@ conn.on('ready', () => {
     function unpackAndRestart() {
       console.log('Unpacking dist archive and restarting services...');
       const remoteCmd = `
+        node /var/www/sports-fixture-manager/server/db-patch.js &&
         cd /var/www/sports-fixture-manager/client &&
         tar -xzf dist.tar.gz &&
         pm2 restart kalife-backend &&
@@ -246,7 +387,8 @@ conn.on('ready', () => {
   port: 22,
   username: 'root',
   password: 'Somepass2026',
-  readyTimeout: 20000
+  readyTimeout: 60000,
+  keepaliveInterval: 10000
 });
 
 async function verifyLiveDeployment() {

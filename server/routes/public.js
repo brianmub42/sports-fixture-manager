@@ -1,7 +1,40 @@
 import { Router } from 'express';
 import { query } from '../db.js';
+import { classifySport } from '../lib/sportClassifier.js';
+import { calculateStandings } from '../lib/scoringEngine.js';
 
 const router = Router();
+
+function enrichSportRow(row) {
+  if (!row) return row;
+  const detected = classifySport(row.name, row);
+  return {
+    ...row,
+    scoring_type: (!row.scoring_type || row.scoring_type === 'points') && detected.scoring_type === 'placement'
+      ? 'placement'
+      : row.scoring_type,
+    scoring_system: (!row.scoring_system || row.scoring_system === 'standard_points')
+      ? detected.scoring_system
+      : row.scoring_system,
+    scoring_rules: { ...(detected.scoring_rules || {}), ...(row.scoring_rules || {}) }
+  };
+}
+
+function enrichFixtureRow(row) {
+  if (!row) return row;
+  const detected = classifySport(row.sport_name, {
+    scoring_type: row.scoring_type,
+    scoring_system: row.scoring_system,
+    scoring_rules: row.scoring_rules
+  });
+  if (!row.scoring_system || row.scoring_system === 'standard_points') {
+    row.scoring_system = detected.scoring_system;
+    row.scoring_rules = { ...(detected.scoring_rules || {}), ...(row.scoring_rules || {}) };
+  } else {
+    row.scoring_rules = { ...(detected.scoring_rules || {}), ...(row.scoring_rules || {}) };
+  }
+  return row;
+}
 
 // Force no-cache headers for all public spectator routes so mobile devices never cache stale event data
 router.use((req, res, next) => {
@@ -32,16 +65,18 @@ router.get('/events/:eventSlug', async (req, res) => {
     );
 
     const sportsRes = await query(
-      'SELECT id, name, scoring_type FROM sports WHERE organization_id = $1 ORDER BY name ASC',
+      'SELECT id, name, scoring_type, scoring_system, scoring_rules, win_points, draw_points FROM sports WHERE organization_id = $1 ORDER BY name ASC',
       [org.id]
     );
 
     res.json({
+      id: org.id,
+      slug: eventSlug,
       name: org.event_title,
       school_name: org.name,
       created_at: org.created_at,
       teams: teamsRes.rows,
-      sports: sportsRes.rows
+      sports: sportsRes.rows.map(enrichSportRow)
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -76,10 +111,11 @@ router.get('/events/:eventSlug/fixtures', async (req, res) => {
     if (isAllSports || (!isPlacementSport && sport)) {
       let fixturesSql = `
         SELECT f.id, f.sport_id, f.venue_id, f.scheduled_at, f.duration_minutes, f.status,
-          f.round, f.score_a, f.score_b, f.winner_id, f.notes,
+          f.round, f.team_a_id, f.team_b_id, f.score_a, f.score_b, f.score_details, f.winner_id, f.notes,
           a.name as team_a_name, a.code as team_a_code, a.color as team_a_color, a.logo_url as team_a_logo,
           b.name as team_b_name, b.code as team_b_code, b.color as team_b_color, b.logo_url as team_b_logo,
-          v.name as venue_name, s.name as sport_name, s.scoring_type as scoring_type
+          v.name as venue_name, s.name as sport_name, s.scoring_type as scoring_type,
+          s.scoring_system, s.scoring_rules, s.win_points, s.draw_points
         FROM fixtures f
         JOIN teams a ON f.team_a_id = a.id
         JOIN teams b ON f.team_b_id = b.id
@@ -106,20 +142,57 @@ router.get('/events/:eventSlug/fixtures', async (req, res) => {
           ae.duration_minutes,
           ae.status,
           ae.category as round,
+          ae.name as event_name,
+          ae.category as event_category,
           NULL as score_a,
           NULL as score_b,
           NULL as winner_id,
           NULL as notes,
-          ae.name || ' (' || ae.category || ')' as team_a_name,
+          CASE
+            WHEN ae.category IS NOT NULL AND ae.category <> '' THEN ae.name || ' (' || ae.category || ')'
+            ELSE ae.name
+          END as team_a_name,
           NULL as team_a_code,
           NULL as team_a_color,
           NULL as team_a_logo,
           (
-            SELECT string_agg(t.code || ': ' || ar.placement, ', ' ORDER BY ar.placement ASC)
+            SELECT string_agg(
+              CASE ar.placement
+                WHEN 1 THEN '1st: '
+                WHEN 2 THEN '2nd: '
+                WHEN 3 THEN '3rd: '
+                ELSE ar.placement || 'th: '
+              END || COALESCE(t.name, t.code),
+              '  |  ' ORDER BY ar.placement ASC, t.name ASC
+            )
             FROM athletics_results ar
             JOIN teams t ON ar.team_id = t.id
-            WHERE ar.event_id = ae.id AND ar.placement <= 3
+            WHERE ar.event_id = ae.id
+              AND (ar.status IS NULL OR UPPER(ar.status) = 'OK')
+              AND ar.placement <= 3
           ) as team_b_name,
+          (
+            SELECT COALESCE(
+              json_agg(
+                json_build_object(
+                  'placement', ar.placement,
+                  'tied', COALESCE(ar.tied, false),
+                  'team_code', t.code,
+                  'team_name', t.name,
+                  'athlete_name', ar.athlete_name,
+                  'points', ar.points,
+                  'time_ms', ar.time_ms,
+                  'distance_m', ar.distance_m
+                ) ORDER BY ar.placement ASC, t.name ASC
+              ),
+              '[]'::json
+            )
+            FROM athletics_results ar
+            JOIN teams t ON ar.team_id = t.id
+            WHERE ar.event_id = ae.id
+              AND (ar.status IS NULL OR UPPER(ar.status) = 'OK')
+              AND ar.placement IS NOT NULL
+          ) as podium_results,
           NULL as team_b_code,
           NULL as team_b_color,
           NULL as team_b_logo,
@@ -127,7 +200,7 @@ router.get('/events/:eventSlug/fixtures', async (req, res) => {
           s.name as sport_name,
           s.scoring_type as scoring_type
         FROM athletics_events ae
-        JOIN venues v ON ae.venue_id = v.id
+        LEFT JOIN venues v ON ae.venue_id = v.id
         JOIN sports s ON ae.sport_id = s.id
         WHERE ae.organization_id = $1
       `;
@@ -161,33 +234,53 @@ router.get('/events/:eventSlug/fixtures', async (req, res) => {
     const statusRank = { live: 1, in_progress: 1, upcoming: 2, completed: 3, draw: 3, cancelled: 4 };
     let finalRows = [];
     if (sqlParts.length === 1) {
-      const orderSql = `
-        ORDER BY 
-          CASE 
-            WHEN status IN ('live', 'in_progress') THEN 1
-            WHEN status = 'upcoming' THEN 2
-            WHEN status IN ('completed', 'draw') THEN 3
-            ELSE 4
-          END ASC, 
-          scheduled_at ASC
-      `;
+      const orderSql = isPlacementSport
+        ? `
+          ORDER BY 
+            CASE WHEN status IN ('live', 'in_progress') THEN 1 ELSE 2 END ASC,
+            scheduled_at ASC NULLS LAST,
+            id ASC
+        `
+        : `
+          ORDER BY 
+            CASE 
+              WHEN status IN ('live', 'in_progress') THEN 1
+              WHEN status = 'upcoming' THEN 2
+              WHEN status IN ('completed', 'draw') THEN 3
+              ELSE 4
+            END ASC, 
+            scheduled_at ASC
+        `;
       const queryRes = await query(sqlParts[0].sql + orderSql, sqlParts[0].params);
       finalRows = queryRes.rows;
     } else {
       const resFixtures = await query(sqlParts[0].sql, sqlParts[0].params);
       const resAthletics = await query(sqlParts[1].sql, sqlParts[1].params);
       finalRows = [...resFixtures.rows, ...resAthletics.rows];
-      finalRows.sort((a, b) => {
-        const rankA = statusRank[a.status] || 99;
-        const rankB = statusRank[b.status] || 99;
-        if (rankA !== rankB) {
-          return rankA - rankB;
-        }
-        return new Date(a.scheduled_at) - new Date(b.scheduled_at);
-      });
+      const allArePlacement = resFixtures.rows.length === 0 && resAthletics.rows.length > 0;
+      if (allArePlacement) {
+        finalRows.sort((a, b) => {
+          const liveA = (a.status === 'live' || a.status === 'in_progress') ? 1 : 2;
+          const liveB = (b.status === 'live' || b.status === 'in_progress') ? 1 : 2;
+          if (liveA !== liveB) return liveA - liveB;
+          const tA = a.scheduled_at ? new Date(a.scheduled_at).getTime() : Number.MAX_SAFE_INTEGER;
+          const tB = b.scheduled_at ? new Date(b.scheduled_at).getTime() : Number.MAX_SAFE_INTEGER;
+          if (tA !== tB) return tA - tB;
+          return Number(a.id || 0) - Number(b.id || 0);
+        });
+      } else {
+        finalRows.sort((a, b) => {
+          const rankA = statusRank[a.status] || 99;
+          const rankB = statusRank[b.status] || 99;
+          if (rankA !== rankB) {
+            return rankA - rankB;
+          }
+          return new Date(a.scheduled_at) - new Date(b.scheduled_at);
+        });
+      }
     }
 
-    res.json(finalRows);
+    res.json(finalRows.map(enrichFixtureRow));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -229,22 +322,37 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
           const currentRes = await query(`
             SELECT 
               t.id, t.code, t.name, t.color, t.logo_url,
-              COUNT(DISTINCT ae.id)::int as played,
+              COUNT(DISTINCT ar.event_id)::int as played,
+              COUNT(DISTINCT ar.event_id)::int as events_entered,
               COALESCE(SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END), 0)::int as won,
               COALESCE(SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END), 0)::int as gold,
               COALESCE(SUM(CASE WHEN ar.placement = 2 THEN 1 ELSE 0 END), 0)::int as silver,
               COALESCE(SUM(CASE WHEN ar.placement = 3 THEN 1 ELSE 0 END), 0)::int as bronze,
+              COALESCE(SUM(CASE WHEN ar.placement > 3 THEN 1 ELSE 0 END), 0)::int as fourth_plus,
+              COALESCE(SUM(CASE WHEN ar.placement IN (1, 2, 3) THEN 1 ELSE 0 END), 0)::int as medals,
+              COALESCE(SUM(CASE WHEN ar.placement = 1 THEN ar.points ELSE 0 END), 0)::int as gold_points,
+              COALESCE(SUM(CASE WHEN ar.placement = 2 THEN ar.points ELSE 0 END), 0)::int as silver_points,
+              COALESCE(SUM(CASE WHEN ar.placement = 3 THEN ar.points ELSE 0 END), 0)::int as bronze_points,
+              COALESCE(SUM(CASE WHEN ar.placement IS NULL OR ar.placement > 3 THEN ar.points ELSE 0 END), 0)::int as other_points,
               0 as drawn,
               0 as lost,
               0 as pf,
               0 as pa,
               COALESCE(SUM(ar.points), 0)::int as points
             FROM teams t
-            LEFT JOIN athletics_results ar ON t.id = ar.team_id
-            LEFT JOIN athletics_events ae ON ar.event_id = ae.id AND ae.sport_id = $1 AND ae.organization_id = $2 AND ae.status = 'completed' AND ae.id = $3
+            LEFT JOIN (
+              SELECT ar.team_id, ar.event_id, ar.placement, ar.points
+              FROM athletics_results ar
+              JOIN athletics_events ae ON ar.event_id = ae.id
+              WHERE ae.sport_id = $1
+                AND ae.organization_id = $2
+                AND ae.status = 'completed'
+                AND ae.id = $3
+                AND COALESCE(ar.status, 'OK') = 'OK'
+            ) ar ON t.id = ar.team_id
             WHERE t.organization_id = $2
             GROUP BY t.id, t.code, t.name, t.color, t.logo_url
-            ORDER BY points DESC, won DESC, gold DESC, silver DESC, bronze DESC, t.code ASC
+            ORDER BY points DESC, gold DESC, silver DESC, bronze DESC, t.code ASC
           `, [sportRow.id, orgId, Number(eventId)]);
 
           standings = currentRes.rows.map(row => ({
@@ -258,22 +366,36 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
           const currentRes = await query(`
             SELECT 
               t.id, t.code, t.name, t.color, t.logo_url,
-              COUNT(DISTINCT ae.id)::int as played,
+              COUNT(DISTINCT ar.event_id)::int as played,
+              COUNT(DISTINCT ar.event_id)::int as events_entered,
               COALESCE(SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END), 0)::int as won,
               COALESCE(SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END), 0)::int as gold,
               COALESCE(SUM(CASE WHEN ar.placement = 2 THEN 1 ELSE 0 END), 0)::int as silver,
               COALESCE(SUM(CASE WHEN ar.placement = 3 THEN 1 ELSE 0 END), 0)::int as bronze,
+              COALESCE(SUM(CASE WHEN ar.placement > 3 THEN 1 ELSE 0 END), 0)::int as fourth_plus,
+              COALESCE(SUM(CASE WHEN ar.placement IN (1, 2, 3) THEN 1 ELSE 0 END), 0)::int as medals,
+              COALESCE(SUM(CASE WHEN ar.placement = 1 THEN ar.points ELSE 0 END), 0)::int as gold_points,
+              COALESCE(SUM(CASE WHEN ar.placement = 2 THEN ar.points ELSE 0 END), 0)::int as silver_points,
+              COALESCE(SUM(CASE WHEN ar.placement = 3 THEN ar.points ELSE 0 END), 0)::int as bronze_points,
+              COALESCE(SUM(CASE WHEN ar.placement IS NULL OR ar.placement > 3 THEN ar.points ELSE 0 END), 0)::int as other_points,
               0 as drawn,
               0 as lost,
               0 as pf,
               0 as pa,
               COALESCE(SUM(ar.points), 0)::int as points
             FROM teams t
-            LEFT JOIN athletics_results ar ON t.id = ar.team_id
-            LEFT JOIN athletics_events ae ON ar.event_id = ae.id AND ae.sport_id = $1 AND ae.organization_id = $2 AND ae.status = 'completed'
+            LEFT JOIN (
+              SELECT ar.team_id, ar.event_id, ar.placement, ar.points
+              FROM athletics_results ar
+              JOIN athletics_events ae ON ar.event_id = ae.id
+              WHERE ae.sport_id = $1
+                AND ae.organization_id = $2
+                AND ae.status = 'completed'
+                AND COALESCE(ar.status, 'OK') = 'OK'
+            ) ar ON t.id = ar.team_id
             WHERE t.organization_id = $2
             GROUP BY t.id, t.code, t.name, t.color, t.logo_url
-            ORDER BY points DESC, won DESC, gold DESC, silver DESC, bronze DESC, t.code ASC
+            ORDER BY points DESC, gold DESC, silver DESC, bronze DESC, t.code ASC
           `, [sportRow.id, orgId]);
 
           const currentRows = currentRes.rows;
@@ -297,11 +419,19 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
                 COALESCE(SUM(CASE WHEN ar.placement = 2 THEN 1 ELSE 0 END), 0)::int as silver,
                 COALESCE(SUM(CASE WHEN ar.placement = 3 THEN 1 ELSE 0 END), 0)::int as bronze
               FROM teams t
-              LEFT JOIN athletics_results ar ON t.id = ar.team_id AND ar.event_id != $3
-              LEFT JOIN athletics_events ae ON ar.event_id = ae.id AND ae.sport_id = $1 AND ae.organization_id = $2 AND ae.status = 'completed'
+              LEFT JOIN (
+                SELECT ar.team_id, ar.placement, ar.points
+                FROM athletics_results ar
+                JOIN athletics_events ae ON ar.event_id = ae.id
+                WHERE ae.sport_id = $1
+                  AND ae.organization_id = $2
+                  AND ae.status = 'completed'
+                  AND ar.event_id != $3
+                  AND COALESCE(ar.status, 'OK') = 'OK'
+              ) ar ON t.id = ar.team_id
               WHERE t.organization_id = $2
               GROUP BY t.id, t.code
-              ORDER BY points DESC, won DESC, gold DESC, silver DESC, bronze DESC, t.code ASC
+              ORDER BY points DESC, gold DESC, silver DESC, bronze DESC, t.code ASC
             `, [sportRow.id, orgId, latestEventId]);
             previousRows = prevRes.rows;
           } else {
@@ -357,74 +487,128 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
           });
         }
       } else {
-        // scoring_type = 'points'
-        const currentRes = await query(`
-          SELECT 
-            t.id, t.code, t.name, t.color, t.logo_url,
-            COUNT(f.id)::int as played,
-            SUM(CASE WHEN f.winner_id = t.id THEN 1 ELSE 0 END)::int as won,
-            SUM(CASE WHEN f.status = 'draw' THEN 1 ELSE 0 END)::int as drawn,
-            SUM(CASE WHEN f.status = 'completed' AND f.winner_id != t.id AND f.winner_id IS NOT NULL THEN 1 ELSE 0 END)::int as lost,
-            SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_a, 0) ELSE COALESCE(f.score_b, 0) END)::int as pf,
-            SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_b, 0) ELSE COALESCE(f.score_a, 0) END)::int as pa,
-            SUM(CASE WHEN f.winner_id = t.id THEN s.win_points WHEN f.status = 'draw' THEN s.draw_points ELSE 0 END)::int as points
-          FROM teams t
-          LEFT JOIN fixtures f ON t.id IN (f.team_a_id, f.team_b_id) AND f.sport_id = $1 AND f.status IN ('completed', 'draw') AND f.organization_id = $2
-          LEFT JOIN sports s ON f.sport_id = s.id
-          WHERE t.organization_id = $2
-          GROUP BY t.id, t.code, t.name, t.color, t.logo_url
-          ORDER BY points DESC, won DESC, (SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_a, 0) ELSE COALESCE(f.score_b, 0) END) - SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_b, 0) ELSE COALESCE(f.score_a, 0) END)) DESC, t.code ASC
-        `, [sportRow.id, orgId]);
+        // scoring_type = 'points' — check if advanced scoring system (Tennis sets_games, Cricket cricket_runs, Rugby bonus_points)
+        const resolvedSport = enrichSportRow(sportRow);
+        if (resolvedSport.scoring_system && resolvedSport.scoring_system !== 'standard_points') {
+          const teamsRes = await query('SELECT id, code, name, color, logo_url FROM teams WHERE organization_id = $1', [orgId]);
+          const fixturesRes = await query(`
+            SELECT id, team_a_id, team_b_id, score_a, score_b, score_details, status, winner_id, updated_at
+            FROM fixtures
+            WHERE sport_id = $1 AND organization_id = $2 AND status IN ('completed', 'draw')
+          `, [sportRow.id, orgId]);
 
-        const currentRows = currentRes.rows;
+          const currentStandings = calculateStandings({
+            teams: teamsRes.rows,
+            fixtures: fixturesRes.rows,
+            sport: resolvedSport
+          });
 
-        // Fetch latest completed fixture
-        const latestFixtureRes = await query(`
-          SELECT id FROM fixtures 
-          WHERE sport_id = $1 AND status IN ('completed', 'draw') AND organization_id = $2
-          ORDER BY updated_at DESC, id DESC LIMIT 1
-        `, [sportRow.id, orgId]);
+          const latestFixtureRes = await query(`
+            SELECT id FROM fixtures
+            WHERE sport_id = $1 AND status IN ('completed', 'draw') AND organization_id = $2
+            ORDER BY updated_at DESC, id DESC LIMIT 1
+          `, [sportRow.id, orgId]);
 
-        let previousRows = [];
-        if (latestFixtureRes.rows.length > 0) {
-          const latestFixtureId = latestFixtureRes.rows[0].id;
-          const prevRes = await query(`
+          let prevStandings = currentStandings;
+          if (latestFixtureRes.rows.length > 0) {
+            const latestId = latestFixtureRes.rows[0].id;
+            prevStandings = calculateStandings({
+              teams: teamsRes.rows,
+              fixtures: fixturesRes.rows.filter(f => f.id !== latestId),
+              sport: resolvedSport
+            });
+          }
+
+          const prevRankMap = {};
+          prevStandings.forEach((row, idx) => {
+            prevRankMap[row.code] = idx + 1;
+          });
+
+          standings = currentStandings.map((row, idx) => {
+            const currentRank = idx + 1;
+            const prevRank = prevRankMap[row.code] || currentRank;
+            const rankDiff = prevRank - currentRank;
+            let trend = 'same';
+            if (rankDiff > 0) trend = 'up';
+            if (rankDiff < 0) trend = 'down';
+
+            return {
+              ...row,
+              trend,
+              rank_diff: rankDiff,
+              event_breakdown: []
+            };
+          });
+        } else {
+          // standard_points
+          const currentRes = await query(`
             SELECT 
-              t.code,
-              SUM(CASE WHEN f.winner_id = t.id THEN s.win_points WHEN f.status = 'draw' THEN s.draw_points ELSE 0 END)::int as points,
-              SUM(CASE WHEN f.winner_id = t.id THEN 1 ELSE 0 END)::int as won
+              t.id, t.code, t.name, t.color, t.logo_url,
+              COUNT(f.id)::int as played,
+              SUM(CASE WHEN f.winner_id = t.id THEN 1 ELSE 0 END)::int as won,
+              SUM(CASE WHEN f.status = 'draw' THEN 1 ELSE 0 END)::int as drawn,
+              SUM(CASE WHEN f.status = 'completed' AND f.winner_id != t.id AND f.winner_id IS NOT NULL THEN 1 ELSE 0 END)::int as lost,
+              SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_a, 0) ELSE COALESCE(f.score_b, 0) END)::int as pf,
+              SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_b, 0) ELSE COALESCE(f.score_a, 0) END)::int as pa,
+              SUM(CASE WHEN f.winner_id = t.id THEN s.win_points WHEN f.status = 'draw' THEN s.draw_points ELSE 0 END)::int as points
             FROM teams t
-            LEFT JOIN fixtures f ON t.id IN (f.team_a_id, f.team_b_id) AND f.sport_id = $1 AND f.status IN ('completed', 'draw') AND f.id != $3 AND f.organization_id = $2
+            LEFT JOIN fixtures f ON t.id IN (f.team_a_id, f.team_b_id) AND f.sport_id = $1 AND f.status IN ('completed', 'draw') AND f.organization_id = $2
             LEFT JOIN sports s ON f.sport_id = s.id
             WHERE t.organization_id = $2
-            GROUP BY t.id, t.code
-            ORDER BY points DESC, won DESC, t.code ASC
-          `, [sportRow.id, orgId, latestFixtureId]);
-          previousRows = prevRes.rows;
-        } else {
-          previousRows = currentRows;
+            GROUP BY t.id, t.code, t.name, t.color, t.logo_url
+            ORDER BY points DESC, won DESC, (SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_a, 0) ELSE COALESCE(f.score_b, 0) END) - SUM(CASE WHEN f.team_a_id = t.id THEN COALESCE(f.score_b, 0) ELSE COALESCE(f.score_a, 0) END)) DESC, t.code ASC
+          `, [sportRow.id, orgId]);
+
+          const currentRows = currentRes.rows;
+
+          // Fetch latest completed fixture
+          const latestFixtureRes = await query(`
+            SELECT id FROM fixtures 
+            WHERE sport_id = $1 AND status IN ('completed', 'draw') AND organization_id = $2
+            ORDER BY updated_at DESC, id DESC LIMIT 1
+          `, [sportRow.id, orgId]);
+
+          let previousRows = [];
+          if (latestFixtureRes.rows.length > 0) {
+            const latestFixtureId = latestFixtureRes.rows[0].id;
+            const prevRes = await query(`
+              SELECT 
+                t.code,
+                SUM(CASE WHEN f.winner_id = t.id THEN s.win_points WHEN f.status = 'draw' THEN s.draw_points ELSE 0 END)::int as points,
+                SUM(CASE WHEN f.winner_id = t.id THEN 1 ELSE 0 END)::int as won
+              FROM teams t
+              LEFT JOIN fixtures f ON t.id IN (f.team_a_id, f.team_b_id) AND f.sport_id = $1 AND f.status IN ('completed', 'draw') AND f.id != $3 AND f.organization_id = $2
+              LEFT JOIN sports s ON f.sport_id = s.id
+              WHERE t.organization_id = $2
+              GROUP BY t.id, t.code
+              ORDER BY points DESC, won DESC, t.code ASC
+            `, [sportRow.id, orgId, latestFixtureId]);
+            previousRows = prevRes.rows;
+          } else {
+            previousRows = currentRows;
+          }
+
+          const prevRankMap = {};
+          previousRows.forEach((row, idx) => {
+            prevRankMap[row.code] = idx + 1;
+          });
+
+          standings = currentRows.map((row, idx) => {
+            const currentRank = idx + 1;
+            const prevRank = prevRankMap[row.code] || currentRank;
+            const rankDiff = prevRank - currentRank;
+            let trend = 'same';
+            if (rankDiff > 0) trend = 'up';
+            if (rankDiff < 0) trend = 'down';
+
+            return {
+              ...row,
+              trend,
+              rank_diff: rankDiff,
+              event_breakdown: []
+            };
+          });
         }
-
-        const prevRankMap = {};
-        previousRows.forEach((row, idx) => {
-          prevRankMap[row.code] = idx + 1;
-        });
-
-        standings = currentRows.map((row, idx) => {
-          const currentRank = idx + 1;
-          const prevRank = prevRankMap[row.code] || currentRank;
-          const rankDiff = prevRank - currentRank;
-          let trend = 'same';
-          if (rankDiff > 0) trend = 'up';
-          if (rankDiff < 0) trend = 'down';
-
-          return {
-            ...row,
-            trend,
-            rank_diff: rankDiff,
-            event_breakdown: []
-          };
-        });
       }
 
       try {
@@ -446,7 +630,7 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
       console.error('Redis cache get error:', err);
     }
 
-    const sportsRes = await query("SELECT id, name, scoring_type FROM sports WHERE organization_id = $1", [orgId]);
+    const sportsRes = await query("SELECT id, name, scoring_type, scoring_system, scoring_rules, win_points, draw_points FROM sports WHERE organization_id = $1", [orgId]);
     const sports = sportsRes.rows;
 
     const teamPoints = {};
@@ -456,7 +640,10 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
         id: t.id,
         code: t.code, name: t.name, color: t.color, logo_url: t.logo_url,
         sport_points: {},
-        total: 0, gold: 0, silver: 0, bronze: 0, medals: 0
+        total: 0, total_points: 0,
+        gold: 0, silver: 0, bronze: 0, fourth_plus: 0, medals: 0,
+        gold_points: 0, silver_points: 0, bronze_points: 0, other_points: 0,
+        events_entered: 0
       };
       // Initialize zero for all configured sports
       sports.forEach(s => {
@@ -498,7 +685,7 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
         hasResults = countRes.rows[0].count > 0;
       } else {
         const countRes = await query(
-          "SELECT COUNT(*)::int as count FROM athletics_results ar JOIN athletics_events ae ON ar.event_id = ae.id WHERE ae.sport_id = $1 AND ae.organization_id = $2 AND (ar.placement IS NOT NULL OR ar.points > 0)",
+          "SELECT COUNT(*)::int as count FROM athletics_results ar JOIN athletics_events ae ON ar.event_id = ae.id WHERE ae.sport_id = $1 AND ae.organization_id = $2 AND COALESCE(ar.status, 'OK') = 'OK' AND (ar.placement IS NOT NULL OR ar.points > 0)",
           [sport.id, orgId]
         );
         hasResults = countRes.rows[0].count > 0;
@@ -508,30 +695,55 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
 
       let standingsRes;
       if (sport.scoring_type !== 'placement') {
-        standingsRes = await query(`
-          SELECT t.code,
-            COALESCE(SUM(CASE WHEN f.winner_id = t.id THEN s.win_points WHEN f.status = 'draw' THEN s.draw_points ELSE 0 END), 0)::int as pts
-          FROM teams t
-          LEFT JOIN fixtures f ON t.id IN (f.team_a_id, f.team_b_id) AND f.sport_id = $1 AND f.status IN ('completed', 'draw') AND f.organization_id = $2
-          LEFT JOIN sports s ON f.sport_id = s.id
-          WHERE t.organization_id = $2
-          GROUP BY t.id, t.code
-          ORDER BY pts DESC, t.code ASC
-        `, [sport.id, orgId]);
+        const resolvedSport = enrichSportRow(sport);
+        if (resolvedSport.scoring_system && resolvedSport.scoring_system !== 'standard_points') {
+          const fxRes = await query(`
+            SELECT id, team_a_id, team_b_id, score_a, score_b, score_details, status, winner_id
+            FROM fixtures
+            WHERE sport_id = $1 AND status IN ('completed', 'draw') AND organization_id = $2
+          `, [sport.id, orgId]);
+          const computed = calculateStandings({
+            teams: teamsRes.rows,
+            fixtures: fxRes.rows,
+            sport: resolvedSport
+          });
+          standingsRes = {
+            rows: computed.map(r => ({ code: r.code, pts: r.points }))
+          };
+        } else {
+          standingsRes = await query(`
+            SELECT t.code,
+              COALESCE(SUM(CASE WHEN f.winner_id = t.id THEN s.win_points WHEN f.status = 'draw' THEN s.draw_points ELSE 0 END), 0)::int as pts
+            FROM teams t
+            LEFT JOIN fixtures f ON t.id IN (f.team_a_id, f.team_b_id) AND f.sport_id = $1 AND f.status IN ('completed', 'draw') AND f.organization_id = $2
+            LEFT JOIN sports s ON f.sport_id = s.id
+            WHERE t.organization_id = $2
+            GROUP BY t.id, t.code
+            ORDER BY pts DESC, t.code ASC
+          `, [sport.id, orgId]);
+        }
       } else {
         // Placement-based sport (e.g. Swimming Gala, Athletics, Cross Country)
         standingsRes = await query(`
           SELECT t.code, 
+            COUNT(DISTINCT ar.event_id)::int as events_entered,
             COALESCE(SUM(ar.points), 0)::int as pts,
             COALESCE(SUM(CASE WHEN ar.placement = 1 THEN 1 ELSE 0 END), 0)::int as gold,
             COALESCE(SUM(CASE WHEN ar.placement = 2 THEN 1 ELSE 0 END), 0)::int as silver,
-            COALESCE(SUM(CASE WHEN ar.placement = 3 THEN 1 ELSE 0 END), 0)::int as bronze
+            COALESCE(SUM(CASE WHEN ar.placement = 3 THEN 1 ELSE 0 END), 0)::int as bronze,
+            COALESCE(SUM(CASE WHEN ar.placement > 3 THEN 1 ELSE 0 END), 0)::int as fourth_plus,
+            COALESCE(SUM(CASE WHEN ar.placement = 1 THEN ar.points ELSE 0 END), 0)::int as gold_points,
+            COALESCE(SUM(CASE WHEN ar.placement = 2 THEN ar.points ELSE 0 END), 0)::int as silver_points,
+            COALESCE(SUM(CASE WHEN ar.placement = 3 THEN ar.points ELSE 0 END), 0)::int as bronze_points,
+            COALESCE(SUM(CASE WHEN ar.placement IS NULL OR ar.placement > 3 THEN ar.points ELSE 0 END), 0)::int as other_points
           FROM teams t
           LEFT JOIN (
-            SELECT ar.team_id, ar.points, ar.placement
+            SELECT ar.team_id, ar.event_id, ar.points, ar.placement
             FROM athletics_results ar
             JOIN athletics_events ae ON ar.event_id = ae.id
-            WHERE ae.sport_id = $1 AND ae.organization_id = $2
+            WHERE ae.sport_id = $1
+              AND ae.organization_id = $2
+              AND COALESCE(ar.status, 'OK') = 'OK'
           ) ar ON t.id = ar.team_id
           WHERE t.organization_id = $2
           GROUP BY t.id, t.code
@@ -559,17 +771,40 @@ router.get('/events/:eventSlug/standings', async (req, res) => {
           teamPoints[row.code][sport.name] = pts;
           if (legacyKey) teamPoints[row.code][legacyKey] = pts;
           teamPoints[row.code].total += pts;
+          teamPoints[row.code].total_points = teamPoints[row.code].total;
 
           if (sport.scoring_type === 'placement') {
-            teamPoints[row.code].gold += Number(row.gold) || 0;
-            teamPoints[row.code].silver += Number(row.silver) || 0;
-            teamPoints[row.code].bronze += Number(row.bronze) || 0;
-            teamPoints[row.code].medals += (Number(row.gold) || 0) + (Number(row.silver) || 0) + (Number(row.bronze) || 0);
+            const g = Number(row.gold) || 0;
+            const s = Number(row.silver) || 0;
+            const b = Number(row.bronze) || 0;
+            const fp = Number(row.fourth_plus) || 0;
+            teamPoints[row.code].gold += g;
+            teamPoints[row.code].silver += s;
+            teamPoints[row.code].bronze += b;
+            teamPoints[row.code].fourth_plus += fp;
+            teamPoints[row.code].medals += (g + s + b);
+            teamPoints[row.code].gold_points += Number(row.gold_points) || 0;
+            teamPoints[row.code].silver_points += Number(row.silver_points) || 0;
+            teamPoints[row.code].bronze_points += Number(row.bronze_points) || 0;
+            teamPoints[row.code].other_points += Number(row.other_points) || 0;
+            teamPoints[row.code].events_entered += Number(row.events_entered) || 0;
           } else {
-            if (rank === 1) teamPoints[row.code].gold++;
-            if (rank === 2) teamPoints[row.code].silver++;
-            if (rank === 3) teamPoints[row.code].bronze++;
-            if (rank <= 3) teamPoints[row.code].medals++;
+            if (rank === 1) {
+              teamPoints[row.code].gold++;
+              teamPoints[row.code].gold_points += pts;
+              teamPoints[row.code].medals++;
+            } else if (rank === 2) {
+              teamPoints[row.code].silver++;
+              teamPoints[row.code].silver_points += pts;
+              teamPoints[row.code].medals++;
+            } else if (rank === 3) {
+              teamPoints[row.code].bronze++;
+              teamPoints[row.code].bronze_points += pts;
+              teamPoints[row.code].medals++;
+            } else {
+              teamPoints[row.code].fourth_plus++;
+              teamPoints[row.code].other_points += pts;
+            }
           }
         }
       });
@@ -638,8 +873,8 @@ router.get('/events/:eventSlug/feed', async (req, res) => {
     const orgId = orgRes.rows[0].id;
 
     const postsRes = await query(
-      `SELECT p.*, s.name as sport_name,
-              f.round, f.score_a, f.score_b,
+      `SELECT p.*, s.name as sport_name, s.scoring_system, s.scoring_rules,
+              f.round, f.score_a, f.score_b, f.score_details,
               ta.name as team_a_name, tb.name as team_b_name
        FROM spectator_feed_posts p
        LEFT JOIN sports s ON p.sport_id = s.id

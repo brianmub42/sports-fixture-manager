@@ -21,6 +21,7 @@ import athleticsRoutes from './routes/athletics.js';
 import sportRoutes from './routes/sports.js';
 import superadminRoutes from './routes/superadmin.js';
 import mediaRoutes from './routes/media.js';
+import reportRoutes from './routes/reports.js';
 import { tenantMiddleware } from './middleware/tenant.js';
 import { billingMiddleware } from './middleware/billing.js';
 import { checkMaintenanceMode } from './middleware/quota.js';
@@ -74,7 +75,8 @@ try {
 }
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '100mb' }));
+app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
 app.use((req, res, next) => {
   req.io = io;
@@ -111,6 +113,7 @@ app.use('/api/athletics', athleticsRoutes);
 app.use('/api/sports', sportRoutes);
 app.use('/api/superadmin', superadminRoutes);
 app.use('/api/media', mediaRoutes);
+app.use('/api/reports', reportRoutes);
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
