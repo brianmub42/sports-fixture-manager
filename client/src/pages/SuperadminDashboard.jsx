@@ -23,10 +23,11 @@ export default function SuperadminDashboard() {
   const { user, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
 
-  // Query all workspaces / tenants
+  // Query all workspaces / tenants (only when authenticated as superadmin)
   const { data: tenants, isLoading, error, refetch } = useQuery({
     queryKey: ['superadmin_tenants'],
-    queryFn: () => superadminApi.getTenants().then(r => r.data)
+    queryFn: () => superadminApi.getTenants().then(r => r.data),
+    enabled: Boolean(isAuthenticated && user?.role === 'superadmin')
   });
 
   const totalCount = tenants?.length || 0;
