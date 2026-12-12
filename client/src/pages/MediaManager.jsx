@@ -1,40 +1,82 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { mediaApi, uploadApi } from '../api.js';
 import { useSettings, useFixtures } from '../hooks/useFixtures.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useToast } from '../contexts/ToastContext.jsx';
-import { 
-  Megaphone, 
-  Tv, 
-  Upload, 
-  Plus, 
-  Trash2, 
-  Check, 
-  AlertTriangle, 
-  Radio, 
-  Sliders, 
-  ExternalLink, 
-  Clock, 
-  Sparkles, 
-  Layers, 
-  CheckCircle2, 
+import {
+  Megaphone,
+  Tv,
+  Upload,
+  Plus,
+  Trash2,
+  Check,
+  AlertTriangle,
+  Radio,
+  Sliders,
+  ExternalLink,
+  Clock,
+  Sparkles,
+  Layers,
+  CheckCircle2,
   XCircle,
   HelpCircle,
   ShieldCheck,
   Camera,
   Video,
-  Flame
+  Flame,
+  Scissors,
+  Film,
+  Image as ImageIcon
 } from 'lucide-react';
+import VideoTrimmerModal from '../components/VideoTrimmerModal.jsx';
+import FeedMediaCarousel from '../components/FeedMediaCarousel.jsx';
+
+function InfoTooltip({ title, text }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span
+      className="relative inline-flex items-center ml-1.5"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen(prev => !prev);
+        }}
+        className="text-gray-400 hover:text-blue-500 dark:hover:text-blue-400 focus:outline-none cursor-pointer transition-colors"
+        aria-label={title || 'Help info'}
+      >
+        <HelpCircle size={13} />
+      </button>
+      {open && (
+        <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 p-3 rounded-2xl bg-slate-900 dark:bg-slate-950 text-white border border-slate-700 shadow-2xl z-50 text-left pointer-events-none">
+          {title && <div className="text-[11px] font-black text-amber-400 mb-1">{title}</div>}
+          <p className="text-[11px] text-slate-200 leading-relaxed font-normal">{text}</p>
+        </div>
+      )}
+    </span>
+  );
+}
 
 export default function MediaManager() {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
-  const { isMediaManager, isAdmin } = useAuth();
+  const { isMediaManager, isAdmin, user } = useAuth();
   const { data: settings } = useSettings();
   const { data: liveFixtures, isLoading: loadingLive } = useFixtures({ status: 'live' });
 
-  const [activeTab, setActiveTab] = useState('adverts'); // 'adverts' | 'announcements' | 'fanzone'
+  const isPureMediaManager = user?.role === 'media_manager';
+  const [activeTab, setActiveTab] = useState(isPureMediaManager ? 'fanzone' : 'adverts'); // 'adverts' | 'announcements' | 'fanzone'
+
+  useEffect(() => {
+    if (isPureMediaManager) {
+      setActiveTab('fanzone');
+    }
+  }, [isPureMediaManager]);
 
   // Spectator FanZone Feed query
   const { data: feedPosts, isLoading: loadingFeed } = useQuery({
@@ -49,13 +91,19 @@ export default function MediaManager() {
   const [feedForm, setFeedForm] = useState({
     caption: '',
     media_url: '',
+    media_urls: [],
     media_type: 'image',
+    duration_seconds: 0,
     is_story_highlight: false,
     story_title: '',
     author_name: ''
   });
   const [uploadingFeedMedia, setUploadingFeedMedia] = useState(false);
   const [creatingFeedPost, setCreatingFeedPost] = useState(false);
+  const [mediaUploadTab, setMediaUploadTab] = useState('images'); // 'images' | 'video'
+  const [isTrimmerOpen, setIsTrimmerOpen] = useState(false);
+  const [selectedVideoFile, setSelectedVideoFile] = useState(null);
+  const [selectedVideoUrl, setSelectedVideoUrl] = useState('');
 
   // Adverts query
   const { data: adverts, isLoading: loadingAdverts } = useQuery({
@@ -88,7 +136,11 @@ export default function MediaManager() {
     logo_url: '',
     display_duration_seconds: 10,
     display_type: 'both',
-    is_active: true
+    is_active: true,
+    sponsor_tier: 'partner',
+    voucher_title: '',
+    voucher_description: '',
+    cta_label: ''
   });
   const [uploadingBanner, setUploadingBanner] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -108,11 +160,11 @@ export default function MediaManager() {
       await mediaApi.setLayoutOverride(mode);
       queryClient.invalidateQueries({ queryKey: ['settings'] });
       showToast(
-        mode === 'force_showcase' 
-          ? 'TV displays forced to Full-Screen Showcase mode' 
+        mode === 'force_showcase'
+          ? 'TV displays forced to Full-Screen Showcase mode'
           : mode === 'force_live'
-          ? 'TV displays forced to Live Matches view'
-          : 'TV displays returned to Auto (match-driven)',
+            ? 'TV displays forced to Live Matches view'
+            : 'TV displays returned to Auto (match-driven)',
         'success'
       );
     } catch (err) {
@@ -136,45 +188,187 @@ export default function MediaManager() {
     }
   };
 
-  // Spectator Feed Handlers
-  const handleUploadFeedMedia = async (e) => {
-    const file = e.target.files[0];
+  // Fast client-side image compression for instant mobile uploads
+  const compressImageFile = (file, maxDimension = 1440, quality = 0.82) => {
+    return new Promise((resolve) => {
+      if (!file || !file.type?.startsWith('image/') || file.size <= 250 * 1024) {
+        return resolve(file);
+      }
+      const img = new Image();
+      const objectUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        try {
+          let { width, height } = img;
+          if (width > maxDimension || height > maxDimension) {
+            if (width >= height) {
+              height = Math.round((height * maxDimension) / width);
+              width = maxDimension;
+            } else {
+              width = Math.round((width * maxDimension) / height);
+              height = maxDimension;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob(
+            (blob) => {
+              URL.revokeObjectURL(objectUrl);
+              if (!blob || blob.size >= file.size) {
+                return resolve(file);
+              }
+              const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+              resolve(new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' }));
+            },
+            'image/jpeg',
+            quality
+          );
+        } catch {
+          URL.revokeObjectURL(objectUrl);
+          resolve(file);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve(file);
+      };
+      img.src = objectUrl;
+    });
+  };
+
+  // Spectator Feed Handlers: Multi-Image Batch Upload (with parallel compression)
+  const handleUploadMultipleImages = async (e) => {
+    const rawFiles = Array.from(e.target.files || []);
+    if (rawFiles.length === 0) return;
+    try {
+      setUploadingFeedMedia(true);
+      const compressedFiles = await Promise.all(rawFiles.map(f => compressImageFile(f)));
+      const res = await uploadApi.uploadFeedMediaBatch(compressedFiles);
+      const newUrls = res.data?.mediaUrls || [];
+      setFeedForm(prev => {
+        const combined = [...(prev.media_urls || []), ...newUrls];
+        return {
+          ...prev,
+          media_type: 'image',
+          media_urls: combined,
+          media_url: combined[0] || ''
+        };
+      });
+      showToast(`${newUrls.length} photo${newUrls.length > 1 ? 's' : ''} uploaded!`, 'success');
+    } catch (err) {
+      showToast('Failed to upload photos: ' + (err.response?.data?.error || err.message), 'error');
+    } finally {
+      setUploadingFeedMedia(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleRemoveImageFromForm = (idxToRemove) => {
+    setFeedForm(prev => {
+      const filtered = (prev.media_urls || []).filter((_, i) => i !== idxToRemove);
+      return {
+        ...prev,
+        media_urls: filtered,
+        media_url: filtered[0] || ''
+      };
+    });
+  };
+
+  // Video Selection with Duration Checking & Auto-Trimming
+  const handleSelectVideo = (e) => {
+    const file = e.target.files?.[0];
     if (!file) return;
+
+    // Detect duration using browser video element
+    const tempVideo = document.createElement('video');
+    tempVideo.preload = 'metadata';
+    const blobUrl = URL.createObjectURL(file);
+    tempVideo.src = blobUrl;
+
+    tempVideo.onloadedmetadata = () => {
+      URL.revokeObjectURL(blobUrl);
+      const dur = tempVideo.duration;
+      setSelectedVideoFile(file);
+      setSelectedVideoUrl('');
+
+      if (dur > 15) {
+        // Longer than 15s limit: immediately open interactive video trimmer!
+        showToast(`Video is ${dur.toFixed(1)}s long. FanZone clips must be 15s or less. Opening video trimmer...`, 'info');
+        setIsTrimmerOpen(true);
+      } else {
+        // Short video (<= 15s): upload directly
+        uploadShortVideo(file, Math.round(dur));
+      }
+    };
+
+    tempVideo.onerror = () => {
+      URL.revokeObjectURL(blobUrl);
+      uploadShortVideo(file, 0);
+    };
+
+    e.target.value = '';
+  };
+
+  const uploadShortVideo = async (file, duration = 0) => {
     try {
       setUploadingFeedMedia(true);
       const res = await uploadApi.uploadFeedMedia(file);
-      const isVid = file.type.startsWith('video');
+      const videoUrl = res.data.mediaUrl;
       setFeedForm(prev => ({
         ...prev,
-        media_url: res.data.mediaUrl,
-        media_type: isVid ? 'video' : 'image'
+        media_type: 'video',
+        media_url: videoUrl,
+        media_urls: [videoUrl],
+        duration_seconds: duration
       }));
-      showToast('Media file uploaded successfully', 'success');
+      setSelectedVideoUrl(videoUrl);
+      showToast('Short video clip uploaded successfully', 'success');
     } catch (err) {
-      showToast('Failed to upload media: ' + (err.response?.data?.error || err.message), 'error');
+      showToast('Failed to upload video: ' + (err.response?.data?.error || err.message), 'error');
     } finally {
       setUploadingFeedMedia(false);
     }
   };
 
+  const handleVideoTrimComplete = ({ mediaUrl, duration }) => {
+    setFeedForm(prev => ({
+      ...prev,
+      media_type: 'video',
+      media_url: mediaUrl,
+      media_urls: [mediaUrl],
+      duration_seconds: duration
+    }));
+    setSelectedVideoUrl(mediaUrl);
+    showToast(`Trimmed video moment attached (${duration}s)`, 'success');
+  };
+
   const handleCreateFeedPost = async (e) => {
     e.preventDefault();
-    if (!feedForm.media_url) {
-      showToast('Please upload an image or video first', 'warning');
+    if (!feedForm.media_url && (!feedForm.media_urls || feedForm.media_urls.length === 0)) {
+      showToast('Please upload at least one image or short video first', 'warning');
       return;
     }
     try {
       setCreatingFeedPost(true);
-      await mediaApi.createFeedPost(feedForm);
+      await mediaApi.createFeedPost({
+        ...feedForm,
+        media_urls: feedForm.media_urls?.length > 0 ? feedForm.media_urls : [feedForm.media_url]
+      });
       queryClient.invalidateQueries({ queryKey: ['media-feed'] });
       setFeedForm({
         caption: '',
         media_url: '',
+        media_urls: [],
         media_type: 'image',
+        duration_seconds: 0,
         is_story_highlight: false,
         story_title: '',
         author_name: ''
       });
+      setSelectedVideoFile(null);
+      setSelectedVideoUrl('');
       showToast('Live moment published to Spectator Portal!', 'success');
     } catch (err) {
       showToast('Failed to publish post: ' + (err.response?.data?.error || err.message), 'error');
@@ -311,194 +505,216 @@ export default function MediaManager() {
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto pb-12">
-      
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-200 dark:border-gray-800 pb-6">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-2xl bg-gradient-to-tr from-pink-500 to-purple-600 text-white shadow-lg shadow-purple-500/20">
-              <Megaphone className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-black text-gray-900 dark:text-white">Media &amp; TV Adverts Hub</h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-                Manage sponsor advertisements, TV carousel slides, and broadcast live alerts
-              </p>
+
+      {/* Header (Admins Only) */}
+      {!isPureMediaManager && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-200 dark:border-gray-800 pb-6">
+          <div>
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-2xl bg-gradient-to-tr from-pink-500 to-purple-600 text-white shadow-lg shadow-purple-500/20">
+                <Megaphone className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-black text-gray-900 dark:text-white">Media &amp; TV Adverts Hub</h1>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+                  Manage sponsor advertisements, TV carousel slides, and broadcast live alerts
+                </p>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-3">
-          <a
-            href="/tv"
-            target="_blank"
-            rel="noreferrer"
-            className="k-btn bg-white dark:bg-gray-850 border border-gray-200 dark:border-gray-750 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 text-xs flex items-center gap-1.5 py-2 px-3 rounded-xl shadow-sm"
-          >
-            <Tv size={14} className="text-blue-500" />
-            <span>Open TV Screen</span>
-            <ExternalLink size={12} className="text-gray-400 ml-1" />
-          </a>
+          <div className="flex items-center gap-3">
+            <a
+              href="/tv"
+              target="_blank"
+              rel="noreferrer"
+              className="k-btn bg-white dark:bg-gray-850 border border-gray-200 dark:border-gray-750 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 text-xs flex items-center gap-1.5 py-2 px-3 rounded-xl shadow-sm"
+            >
+              <Tv size={14} className="text-blue-500" />
+              <span>Open TV Screen</span>
+              <ExternalLink size={12} className="text-gray-400 ml-1" />
+            </a>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Feature Inactive Warning Banner */}
-      {!isFeatureEnabled && (
+      {/* Feature Inactive Warning Banner (Admins Only) */}
+      {!isPureMediaManager && !isFeatureEnabled && (
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-300 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-amber-500" />
           <div>
             <h4 className="text-sm font-bold">TV Mode Adverts &amp; Announcements are currently Disabled</h4>
             <p className="text-xs mt-0.5 opacity-90">
-              Advert slides and announcements will not appear on the TV display. An Administrator can re-enable this in the 
+              Advert slides and announcements will not appear on the TV display. An Administrator can re-enable this in the
               <strong> Settings ➔ General Settings</strong> tab.
             </p>
           </div>
         </div>
       )}
 
-      {/* Section: TV Layout Override & Active Matches Safety Net */}
-      <div className="k-card p-6 rounded-3xl bg-gradient-to-br from-white to-gray-50/50 dark:from-gray-900 dark:to-gray-950 border border-gray-200/80 dark:border-gray-800 shadow-xl relative overflow-hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Sliders size={18} className="text-purple-500" />
-              <h2 className="text-base font-bold text-gray-900 dark:text-white">TV Display Layout Controller</h2>
-              <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300">
-                Live Override
-              </span>
+      {/* Field Media Pass Banner (For Trusted Field Media Team) */}
+      {isPureMediaManager && (
+        <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Camera size={18} />
             </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400 max-w-xl">
-              Controls whether TV displays show the split-screen match scoreboard or the full-screen showcase (standings &amp; sponsor posters). Useful if a scorekeeper forgot to click "End Game".
-            </p>
-          </div>
-
-          {/* Segmented Controller */}
-          <div className="flex items-center p-1.5 rounded-2xl bg-gray-100 dark:bg-gray-800/70 border border-gray-200 dark:border-gray-700/60 shrink-0 self-start sm:self-auto">
-            <button
-              onClick={() => handleSetLayoutMode('auto')}
-              disabled={layoutModeLoading}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-                currentLayoutMode === 'auto'
-                  ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-sm border border-gray-200/50 dark:border-gray-700'
-                  : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-              }`}
-            >
-              Auto (Match-Driven)
-            </button>
-            <button
-              onClick={() => handleSetLayoutMode('force_showcase')}
-              disabled={layoutModeLoading}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-                currentLayoutMode === 'force_showcase'
-                  ? 'bg-purple-600 text-white shadow-md shadow-purple-600/20'
-                  : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-              }`}
-            >
-              Force Full Showcase
-            </button>
-            <button
-              onClick={() => handleSetLayoutMode('force_live')}
-              disabled={layoutModeLoading}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-                currentLayoutMode === 'force_live'
-                  ? 'bg-red-600 text-white shadow-md shadow-red-600/20'
-                  : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-              }`}
-            >
-              Force Live Matches
-            </button>
+            <div>
+              <h4 className="text-sm font-bold flex items-center gap-2">
+                <span>Field Media Pass Active</span>
+                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                  Spectator Feed Only
+                </span>
+              </h4>
+              <p className="text-xs opacity-90">
+                Logged in as <strong>{user?.name || user?.email}</strong> ({user?.email}). Posts publish directly to the live Spectator FanZone and can be deleted by you at any time.
+              </p>
+            </div>
           </div>
         </div>
+      )}
 
-        {/* Lingering Matches Detection */}
-        {liveFixtures && liveFixtures.length > 0 && (
-          <div className="mt-5 pt-4 border-t border-gray-200 dark:border-gray-800/80">
-            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
-              <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                Active Matches Currently Locking TV Split-Screen ({liveFixtures.length}):
-              </span>
-              <span className="text-[11px] text-gray-400 italic">
-                If match is finished, click "Force Complete" below to clear it from TV
-              </span>
+      {/* Section: TV Layout Override & Active Matches Safety Net (Admins Only - Big Screen Rules Protected) */}
+      {!isPureMediaManager && (
+        <div className="k-card p-6 rounded-3xl bg-gradient-to-br from-white to-gray-50/50 dark:from-gray-900 dark:to-gray-950 border border-gray-200/80 dark:border-gray-800 shadow-xl relative overflow-hidden">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Sliders size={18} className="text-purple-500" />
+                <h2 className="text-base font-bold text-gray-900 dark:text-white">TV Display Layout Controller</h2>
+                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300">
+                  Live Override
+                </span>
+              </div>
+              <p className="text-xs text-gray-500 dark:text-gray-400 max-w-xl">
+                Controls whether TV displays show the split-screen match scoreboard or the full-screen showcase (standings &amp; sponsor posters). Useful if a scorekeeper forgot to click "End Game".
+              </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {liveFixtures.map(f => (
-                <div key={f.id} className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800 text-xs">
-                  <div className="min-w-0 pr-2">
-                    <div className="font-bold text-gray-800 dark:text-gray-200 truncate">
-                      {f.sport_name}: {f.team_a_code} ({f.score_a || 0}) vs {f.team_b_code} ({f.score_b || 0})
-                    </div>
-                    <div className="text-[10px] text-gray-400">
-                      Venue: {f.venue_name} · Started: {f.time || 'In Progress'}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => handleForceCompleteFixture(f.id, `${f.team_a_code} vs ${f.team_b_code}`)}
-                    className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 font-bold text-[11px] shrink-0 transition-colors"
-                  >
-                    Force Complete
-                  </button>
-                </div>
-              ))}
+            {/* Segmented Controller */}
+            <div className="flex items-center p-1.5 rounded-2xl bg-gray-100 dark:bg-gray-800/70 border border-gray-200 dark:border-gray-700/60 shrink-0 self-start sm:self-auto">
+              <button
+                onClick={() => handleSetLayoutMode('auto')}
+                disabled={layoutModeLoading}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${currentLayoutMode === 'auto'
+                  ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-sm border border-gray-200/50 dark:border-gray-700'
+                  : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
+                  }`}
+              >
+                Auto (Match-Driven)
+              </button>
+              <button
+                onClick={() => handleSetLayoutMode('force_showcase')}
+                disabled={layoutModeLoading}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${currentLayoutMode === 'force_showcase'
+                  ? 'bg-purple-600 text-white shadow-md shadow-purple-600/20'
+                  : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
+                  }`}
+              >
+                Force Full Showcase
+              </button>
+              <button
+                onClick={() => handleSetLayoutMode('force_live')}
+                disabled={layoutModeLoading}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${currentLayoutMode === 'force_live'
+                  ? 'bg-red-600 text-white shadow-md shadow-red-600/20'
+                  : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
+                  }`}
+              >
+                Force Live Matches
+              </button>
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Tabs Navigation */}
-      <div className="flex items-center gap-3 border-b border-gray-200 dark:border-gray-800">
-        <button
-          onClick={() => setActiveTab('adverts')}
-          className={`pb-3 px-2 text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === 'adverts'
+          {/* Lingering Matches Detection */}
+          {liveFixtures && liveFixtures.length > 0 && (
+            <div className="mt-5 pt-4 border-t border-gray-200 dark:border-gray-800/80">
+              <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                  Active Matches Currently Locking TV Split-Screen ({liveFixtures.length}):
+                </span>
+                <span className="text-[11px] text-gray-400 italic">
+                  If match is finished, click "Force Complete" below to clear it from TV
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {liveFixtures.map(f => (
+                  <div key={f.id} className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800 text-xs">
+                    <div className="min-w-0 pr-2">
+                      <div className="font-bold text-gray-800 dark:text-gray-200 truncate">
+                        {f.sport_name}: {f.team_a_code} ({f.score_a || 0}) vs {f.team_b_code} ({f.score_b || 0})
+                      </div>
+                      <div className="text-[10px] text-gray-400">
+                        Venue: {f.venue_name} · Started: {f.time || 'In Progress'}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => handleForceCompleteFixture(f.id, `${f.team_a_code} vs ${f.team_b_code}`)}
+                      className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 font-bold text-[11px] shrink-0 transition-colors"
+                    >
+                      Force Complete
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tabs Navigation (Admins Only) */}
+      {!isPureMediaManager && (
+        <div className="flex items-center gap-3 border-b border-gray-200 dark:border-gray-800">
+          <button
+            onClick={() => setActiveTab('adverts')}
+            className={`pb-3 px-2 text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'adverts'
               ? 'border-purple-600 text-purple-600 dark:text-purple-400'
               : 'border-transparent text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
-          }`}
-        >
-          <Layers size={16} />
-          <span>Sponsor Adverts &amp; Posters</span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 font-mono">
-            {adverts?.length || 0}
-          </span>
-        </button>
+              }`}
+          >
+            <Layers size={16} />
+            <span>Sponsor Adverts &amp; Posters</span>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 font-mono">
+              {adverts?.length || 0}
+            </span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('announcements')}
-          className={`pb-3 px-2 text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === 'announcements'
+          <button
+            onClick={() => setActiveTab('announcements')}
+            className={`pb-3 px-2 text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'announcements'
               ? 'border-pink-600 text-pink-600 dark:text-pink-400'
               : 'border-transparent text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
-          }`}
-        >
-          <Radio size={16} />
-          <span>Live TV Push Announcements</span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-pink-100 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 font-mono">
-            {announcements?.length || 0}
-          </span>
-        </button>
+              }`}
+          >
+            <Radio size={16} />
+            <span>Live TV Push Announcements</span>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-pink-100 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 font-mono">
+              {announcements?.length || 0}
+            </span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('fanzone')}
-          className={`pb-3 px-2 text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === 'fanzone'
+          <button
+            onClick={() => setActiveTab('fanzone')}
+            className={`pb-3 px-2 text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'fanzone'
               ? 'border-blue-600 text-blue-600 dark:text-blue-400'
               : 'border-transparent text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
-          }`}
-        >
-          <Camera size={16} />
-          <span>Spectator FanZone Feed</span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-mono">
-            {feedPosts?.length || 0}
-          </span>
-        </button>
-      </div>
+              }`}
+          >
+            <Camera size={16} />
+            <span>Spectator FanZone Feed</span>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-mono">
+              {feedPosts?.length || 0}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: ADVERTS */}
-      {activeTab === 'adverts' && (
+      {!isPureMediaManager && activeTab === 'adverts' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          
+
           {/* Adverts List (2 Cols) */}
           <div className="lg:col-span-2 space-y-4">
             <div className="flex items-center justify-between">
@@ -522,11 +738,10 @@ export default function MediaManager() {
                 {adverts.map((ad) => (
                   <div
                     key={ad.id}
-                    className={`k-card p-4 rounded-2xl border transition-all flex flex-col justify-between ${
-                      ad.is_active
-                        ? 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm'
-                        : 'border-dashed border-gray-300 dark:border-gray-850 opacity-60 bg-gray-50/50 dark:bg-gray-950/40'
-                    }`}
+                    className={`k-card p-4 rounded-2xl border transition-all flex flex-col justify-between ${ad.is_active
+                      ? 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm'
+                      : 'border-dashed border-gray-300 dark:border-gray-850 opacity-60 bg-gray-50/50 dark:bg-gray-950/40'
+                      }`}
                   >
                     <div>
                       {/* Image Preview Banner */}
@@ -558,15 +773,32 @@ export default function MediaManager() {
                       </div>
 
                       {/* Info */}
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{ad.title}</h4>
-                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 shrink-0">
-                            {ad.display_type}
-                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {ad.sponsor_tier && (
+                              <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                                ad.sponsor_tier === 'title' ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400' :
+                                ad.sponsor_tier === 'gold' ? 'bg-yellow-500/20 text-yellow-600 dark:text-yellow-400' :
+                                ad.sponsor_tier === 'silver' ? 'bg-slate-500/20 text-slate-600 dark:text-slate-300' :
+                                'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                              }`}>
+                                {ad.sponsor_tier}
+                              </span>
+                            )}
+                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
+                              {ad.display_type}
+                            </span>
+                          </div>
                         </div>
                         {ad.tagline && (
                           <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{ad.tagline}</p>
+                        )}
+                        {ad.voucher_title && (
+                          <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                            🎁 Perk: {ad.voucher_title}
+                          </p>
                         )}
                         {ad.website_url && (
                           <p className="text-[11px] text-blue-500 dark:text-blue-400 truncate flex items-center gap-1">
@@ -574,6 +806,18 @@ export default function MediaManager() {
                             <span>{ad.website_url}</span>
                           </p>
                         )}
+                        {/* Live Spectator ROI Telemetry */}
+                        <div className="flex items-center gap-2 pt-1 text-[10px] font-mono text-gray-500 dark:text-gray-400">
+                          <span title="Spectator Card Views">👀 {ad.impressions_count || 0}</span>
+                          <span>·</span>
+                          <span title="CTA / Website Clicks">👆 {ad.clicks_count || 0}</span>
+                          {ad.voucher_title && (
+                            <>
+                              <span>·</span>
+                              <span className="text-emerald-600 dark:text-emerald-400 font-bold" title="Booth Voucher Claims">🎟️ {ad.claims_count || 0} claimed</span>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -581,11 +825,10 @@ export default function MediaManager() {
                     <div className="flex items-center justify-between pt-3 mt-3 border-t border-gray-100 dark:border-gray-800/80">
                       <button
                         onClick={() => toggleAdActiveMutation.mutate({ id: ad.id, is_active: !ad.is_active })}
-                        className={`text-xs font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
-                          ad.is_active
-                            ? 'bg-green-500/10 text-green-600 dark:text-green-400 hover:bg-green-500/20'
-                            : 'bg-gray-200 dark:bg-gray-800 text-gray-500 hover:bg-gray-300 dark:hover:bg-gray-700'
-                        }`}
+                        className={`text-xs font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${ad.is_active
+                          ? 'bg-green-500/10 text-green-600 dark:text-green-400 hover:bg-green-500/20'
+                          : 'bg-gray-200 dark:bg-gray-800 text-gray-500 hover:bg-gray-300 dark:hover:bg-gray-700'
+                          }`}
                       >
                         {ad.is_active ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
                         <span>{ad.is_active ? 'Active' : 'Disabled'}</span>
@@ -612,7 +855,7 @@ export default function MediaManager() {
           {/* Add New Advert Form (1 Col) */}
           <div className="space-y-4">
             <h3 className="text-sm font-bold text-gray-500 uppercase tracking-wider">Register New Advert</h3>
-            
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -752,6 +995,71 @@ export default function MediaManager() {
                 </div>
               </div>
 
+              {/* Spectator App & Booth Voucher (Optional) */}
+              <div className="pt-2 border-t border-gray-200 dark:border-gray-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider inline-flex items-center">
+                    📱 Spectator Swipe Deck &amp; Perks
+                    <InfoTooltip
+                      title="How the Spectator Swipe Deck Works"
+                      text="Active sponsors automatically appear in the swipeable card deck below the Standings table on fans' phones. Views, website clicks, and booth voucher claims are tracked live on each sponsor card for ROI reporting."
+                    />
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1 inline-flex items-center">
+                    <span>Sponsor Tier</span>
+                    <InfoTooltip
+                      title="Sponsor Tier Placements"
+                      text="Title Sponsor brands the Fan Spirit Cup ('Powered by...') and appears first. Gold Partners feature on the Marquee Match Next card. Silver & Official Partners appear in the Tournament Partners grid."
+                    />
+                  </label>
+                  <select
+                    value={newAd.sponsor_tier}
+                    onChange={(e) => setNewAd(s => ({ ...s, sponsor_tier: e.target.value }))}
+                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950"
+                  >
+                    <option value="title">🥇 Title Sponsor (Header + Spirit Cup)</option>
+                    <option value="gold">🥈 Gold Partner</option>
+                    <option value="silver">🥉 Silver Partner</option>
+                    <option value="partner">🤝 Official Partner</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1 inline-flex items-center">
+                    <span>Match-Day Booth Voucher / Offer (Optional)</span>
+                    <InfoTooltip
+                      title="Drive Foot-Traffic to Sponsor Tents"
+                      text="Leave blank if there is no offer. Adding an offer creates a swipeable 'Tap to Claim Pass' card on spectator phones that fans show at the sponsor's physical tent, counting every redemption."
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={newAd.voucher_title}
+                    onChange={(e) => setNewAd(s => ({ ...s, voucher_title: e.target.value }))}
+                    placeholder="e.g. FREE Chilled Water + 15% Off"
+                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950"
+                  />
+                </div>
+
+                {newAd.voucher_title && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1">
+                      How to Claim at Venue
+                    </label>
+                    <input
+                      type="text"
+                      value={newAd.voucher_description}
+                      onChange={(e) => setNewAd(s => ({ ...s, voucher_description: e.target.value }))}
+                      placeholder="e.g. Show this pass at the tent beside Pitch 1"
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950"
+                    />
+                  </div>
+                )}
+              </div>
+
               <button
                 type="submit"
                 disabled={createAdvertMutation.isLoading || !newAd.title.trim()}
@@ -766,9 +1074,9 @@ export default function MediaManager() {
       )}
 
       {/* TAB 2: ANNOUNCEMENTS */}
-      {activeTab === 'announcements' && (
+      {!isPureMediaManager && activeTab === 'announcements' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          
+
           {/* Active Announcements List (2 Cols) */}
           <div className="lg:col-span-2 space-y-4">
             <h3 className="text-sm font-bold text-gray-500 uppercase tracking-wider">
@@ -790,18 +1098,16 @@ export default function MediaManager() {
                 {announcements.map((item) => (
                   <div
                     key={item.id}
-                    className={`k-card p-4 rounded-2xl border flex items-start justify-between gap-4 ${
-                      item.priority === 'urgent'
-                        ? 'border-red-500/30 bg-red-500/5 dark:bg-red-950/20 shadow-sm'
-                        : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900'
-                    }`}
+                    className={`k-card p-4 rounded-2xl border flex items-start justify-between gap-4 ${item.priority === 'urgent'
+                      ? 'border-red-500/30 bg-red-500/5 dark:bg-red-950/20 shadow-sm'
+                      : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900'
+                      }`}
                   >
                     <div className="flex items-start gap-3">
-                      <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${
-                        item.priority === 'urgent'
-                          ? 'bg-red-500 text-white animate-pulse'
-                          : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
-                      }`}>
+                      <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${item.priority === 'urgent'
+                        ? 'bg-red-500 text-white animate-pulse'
+                        : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                        }`}>
                         <Megaphone size={16} />
                       </div>
                       <div className="space-y-1">
@@ -809,11 +1115,10 @@ export default function MediaManager() {
                           <h4 className="font-bold text-sm text-gray-900 dark:text-white">
                             {item.title || 'Live Broadcast'}
                           </h4>
-                          <span className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${
-                            item.priority === 'urgent'
-                              ? 'bg-red-500 text-white'
-                              : 'bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                          }`}>
+                          <span className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${item.priority === 'urgent'
+                            ? 'bg-red-500 text-white'
+                            : 'bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                            }`}>
                             {item.priority === 'urgent' ? '🚨 Urgent Pop-up' : 'Ticker News'}
                           </span>
                           <span className="text-[10px] text-gray-400 font-mono">
@@ -924,96 +1229,125 @@ export default function MediaManager() {
       )}
 
       {/* TAB 3: SPECTATOR FANZONE FEED */}
-      {activeTab === 'fanzone' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          
-          {/* Published Feed List (2 Columns) */}
-          <div className="lg:col-span-2 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-gray-500 uppercase tracking-wider">
-                Published Fan Moments ({feedPosts?.length || 0})
-              </h3>
-            </div>
+      {(isPureMediaManager || activeTab === 'fanzone') && (
+        <div className={isPureMediaManager ? 'max-w-xl mx-auto space-y-6' : 'grid grid-cols-1 lg:grid-cols-3 gap-8'}>
 
-            {loadingFeed ? (
-              <div className="text-center py-12 text-gray-400 text-sm">Loading feed posts...</div>
-            ) : feedPosts?.length === 0 ? (
-              <div className="text-center py-16 border-2 border-dashed border-gray-200 dark:border-gray-800 rounded-3xl p-8 bg-gray-50/50 dark:bg-gray-900/30">
-                <Camera className="w-12 h-12 mx-auto mb-3 text-gray-300 dark:text-gray-700" />
-                <h4 className="text-base font-bold text-gray-700 dark:text-gray-300">No Fan Moments Published Yet</h4>
-                <p className="text-xs text-gray-400 max-w-sm mx-auto mt-1">
-                  Upload action photos or short video clips using the form to publish them immediately to the spectator portal and story reels.
-                </p>
+          {/* Published Feed List (2 Columns - Admins Only; Hidden for Pure Media Desk) */}
+          {!isPureMediaManager && (
+            <div className="lg:col-span-2 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-gray-500 uppercase tracking-wider">
+                  Published Fan Moments ({feedPosts?.length || 0})
+                </h3>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {feedPosts.map((post) => {
-                  const reactions = post.reactions || {};
-                  const isVideo = post.media_type === 'video' || post.media_type === 'highlight_clip';
-                  return (
-                    <div
-                      key={post.id}
-                      className="k-card p-4 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm flex flex-col justify-between"
-                    >
-                      <div>
-                        {/* Media Preview */}
-                        <div className="h-44 rounded-xl bg-black border border-gray-200 dark:border-gray-800 overflow-hidden relative mb-3 flex items-center justify-center">
-                          {isVideo ? (
-                            <video
-                              src={post.media_url}
-                              className="w-full h-full object-cover"
-                              controls
-                              playsInline
-                            />
-                          ) : (
-                            <img
-                              src={post.media_url}
-                              alt={post.caption || 'Moment'}
-                              className="w-full h-full object-cover"
-                            />
-                          )}
 
-                          {post.is_story_highlight && (
-                            <span className="absolute top-2 left-2 bg-amber-500 text-slate-950 font-black text-[9px] uppercase px-2 py-0.5 rounded-full shadow">
-                              ⭐ Story Reel
+              {loadingFeed ? (
+                <div className="text-center py-12 text-gray-400 text-sm">Loading feed posts...</div>
+              ) : feedPosts?.length === 0 ? (
+                <div className="text-center py-16 border-2 border-dashed border-gray-200 dark:border-gray-800 rounded-3xl p-8 bg-gray-50/50 dark:bg-gray-900/30">
+                  <Camera className="w-12 h-12 mx-auto mb-3 text-gray-300 dark:text-gray-700" />
+                  <h4 className="text-base font-bold text-gray-700 dark:text-gray-300">No Fan Moments Published Yet</h4>
+                  <p className="text-xs text-gray-400 max-w-sm mx-auto mt-1">
+                    Upload action photos or short video clips using the form to publish them immediately to the spectator portal and story reels.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {feedPosts.map((post) => {
+                    const reactions = post.reactions || {};
+                    const isVideo = post.media_type === 'video' || post.media_type === 'highlight_clip';
+                    return (
+                      <div
+                        key={post.id}
+                        className="k-card p-4 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm flex flex-col justify-between"
+                      >
+                        <div>
+                          {/* Media Preview */}
+                          <div className="h-44 rounded-xl bg-black border border-gray-200 dark:border-gray-800 overflow-hidden relative mb-3 flex items-center justify-center">
+                            {isVideo ? (
+                              <div className="relative w-full h-full">
+                                <video
+                                  src={post.media_url}
+                                  className="w-full h-full object-cover"
+                                  controls
+                                  playsInline
+                                />
+                                {post.duration_seconds > 0 && (
+                                  <span className="absolute bottom-2 right-2 bg-black/75 backdrop-blur-sm text-white font-mono text-[9px] px-1.5 py-0.5 rounded font-bold">
+                                    {post.duration_seconds}s
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <FeedMediaCarousel
+                                images={(() => {
+                                  if (Array.isArray(post.media_urls) && post.media_urls.length > 0) return post.media_urls;
+                                  if (typeof post.media_urls === 'string') {
+                                    try {
+                                      const p = JSON.parse(post.media_urls);
+                                      if (Array.isArray(p) && p.length > 0) return p;
+                                    } catch { }
+                                  }
+                                  return post.media_url ? [post.media_url] : [];
+                                })()}
+                                alt={post.caption || 'Moment'}
+                              />
+                            )}
+
+                            {post.is_story_highlight && (
+                              <span className="absolute top-2 left-2 z-10 bg-amber-500 text-slate-950 font-black text-[9px] uppercase px-2 py-0.5 rounded-full shadow">
+                                ⭐ Story Reel
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-gray-400">
+                              <span className="font-bold text-gray-700 dark:text-gray-300">{post.author_name}</span>
+                              <span>{new Date(post.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                            </div>
+                            {(post.posted_by_email || post.created_by_email) && (
+                              <div className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                                <span>👤 Account:</span>
+                                <span className="font-bold">{post.posted_by_email || post.created_by_email}</span>
+                              </div>
+                            )}
+                            {post.caption && (
+                              <p className="text-xs text-gray-800 dark:text-gray-200 line-clamp-2 leading-relaxed">
+                                {post.caption}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Post Footer: Reactions & Ownership-Checked Delete */}
+                        <div className="flex items-center justify-between pt-3 mt-3 border-t border-gray-100 dark:border-gray-800/80">
+                          <div className="flex items-center gap-2 text-xs font-bold text-gray-600 dark:text-gray-400">
+                            <span>🔥 {reactions.fire || 0}</span>
+                            <span>👏 {reactions.clap || 0}</span>
+                            <span>🏆 {reactions.trophy || 0}</span>
+                          </div>
+                          {(isAdmin || user?.role === 'superadmin' || (post.created_by_user_id && Number(post.created_by_user_id) === Number(user?.id))) ? (
+                            <button
+                              onClick={() => handleDeleteFeedPost(post.id)}
+                              className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                              title="Delete Post"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-gray-400 italic" title="Only the uploader or an Admin can delete this post">
+                              Read-only
                             </span>
                           )}
                         </div>
-
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[11px] text-gray-400">
-                            <span className="font-bold text-gray-700 dark:text-gray-300">{post.author_name}</span>
-                            <span>{new Date(post.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                          </div>
-                          {post.caption && (
-                            <p className="text-xs text-gray-800 dark:text-gray-200 line-clamp-2 leading-relaxed">
-                              {post.caption}
-                            </p>
-                          )}
-                        </div>
                       </div>
-
-                      {/* Post Footer: Reactions & Delete */}
-                      <div className="flex items-center justify-between pt-3 mt-3 border-t border-gray-100 dark:border-gray-800/80">
-                        <div className="flex items-center gap-2 text-xs font-bold text-gray-600 dark:text-gray-400">
-                          <span>🔥 {reactions.fire || 0}</span>
-                          <span>👏 {reactions.clap || 0}</span>
-                          <span>🏆 {reactions.trophy || 0}</span>
-                        </div>
-                        <button
-                          onClick={() => handleDeleteFeedPost(post.id)}
-                          className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
-                          title="Delete Post"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* New Moment Form (1 Column) */}
           <div className="k-card p-6 rounded-3xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-xl h-fit">
@@ -1023,35 +1357,178 @@ export default function MediaManager() {
             </div>
 
             <form onSubmit={handleCreateFeedPost} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1.5">
-                  Upload Photo or Video Clip <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="file"
-                  accept="image/*,video/*"
-                  onChange={handleUploadFeedMedia}
-                  disabled={uploadingFeedMedia}
-                  className="w-full text-xs text-gray-500 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 dark:file:bg-blue-950/40 file:text-blue-600 dark:file:text-blue-400 hover:file:bg-blue-100 cursor-pointer"
-                />
-                {uploadingFeedMedia && (
-                  <p className="text-[11px] text-blue-500 font-semibold mt-1">Uploading media file...</p>
-                )}
-                {feedForm.media_url && !uploadingFeedMedia && (
-                  <div className="mt-2 p-2 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 flex items-center justify-between text-xs">
-                    <span className="text-green-600 dark:text-green-400 font-bold truncate max-w-[200px]">
-                      ✓ {feedForm.media_type === 'video' ? 'Video' : 'Photo'} Attached
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setFeedForm(f => ({ ...f, media_url: '' }))}
-                      className="text-red-500 text-xs font-bold"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                )}
+              {/* Media Type Switcher: Photos vs Short Video */}
+              <div className="flex items-center gap-1.5 p-1 bg-gray-100 dark:bg-gray-800 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setMediaUploadTab('images')}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${mediaUploadTab === 'images'
+                    ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                    : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
+                    }`}
+                >
+                  <ImageIcon size={14} />
+                  <span>Photos (Camera / Multi)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaUploadTab('video')}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${mediaUploadTab === 'video'
+                    ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                    : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
+                    }`}
+                >
+                  <Film size={14} />
+                  <span>Short Video Clip</span>
+                </button>
               </div>
+
+              {/* TAB A: CAMERA SNAP + MULTIPLE PHOTOS UPLOADER */}
+              {mediaUploadTab === 'images' && (
+                <div className="space-y-3">
+                  {/* Direct Mobile Camera Capture Button */}
+                  <label className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-md shadow-emerald-600/20 transition-all">
+                    <Camera size={16} />
+                    <span>📸 Take Live Photo Now (Camera)</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleUploadMultipleImages}
+                      disabled={uploadingFeedMedia}
+                      className="hidden"
+                    />
+                  </label>
+
+                  <div className="relative flex items-center py-0.5">
+                    <div className="flex-grow border-t border-gray-200 dark:border-gray-800" />
+                    <span className="shrink mx-2 text-[10px] font-bold text-gray-400 uppercase">or select from gallery</span>
+                    <div className="flex-grow border-t border-gray-200 dark:border-gray-800" />
+                  </div>
+
+                  <div className="relative">
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/*"
+                      onChange={handleUploadMultipleImages}
+                      disabled={uploadingFeedMedia}
+                      className="w-full text-xs text-gray-500 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 dark:file:bg-blue-950/40 file:text-blue-600 dark:file:text-blue-400 hover:file:bg-blue-100 cursor-pointer"
+                    />
+                  </div>
+                  <p className="text-[11px] text-gray-400">
+                    Select up to 15 photos per post or snap directly with your camera.
+                  </p>
+
+                  {uploadingFeedMedia && (
+                    <div className="flex items-center gap-2 text-xs text-blue-500 font-semibold py-1">
+                      <span className="w-3.5 h-3.5 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
+                      <span>Uploading selected photos...</span>
+                    </div>
+                  )}
+
+                  {/* Attached Photos Gallery Tray */}
+                  {feedForm.media_urls?.length > 0 && !uploadingFeedMedia && (
+                    <div className="mt-3 p-3 rounded-2xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                          <ImageIcon size={13} className="text-blue-500" />
+                          <span>{feedForm.media_urls.length} Photo{feedForm.media_urls.length > 1 ? 's' : ''} Attached</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFeedForm(f => ({ ...f, media_urls: [], media_url: '' }))}
+                          className="text-[11px] text-red-500 font-bold hover:underline cursor-pointer"
+                        >
+                          Clear All
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2 pt-1">
+                        {feedForm.media_urls.map((url, idx) => (
+                          <div key={url + idx} className="relative aspect-square rounded-xl overflow-hidden group border border-gray-200 dark:border-gray-800 bg-black">
+                            <img src={url} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveImageFromForm(idx)}
+                              className="absolute top-1 right-1 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center opacity-80 group-hover:opacity-100 shadow transition-opacity cursor-pointer"
+                              title="Remove photo"
+                            >
+                              <Trash2 size={10} />
+                            </button>
+                            <span className="absolute bottom-1 left-1 text-[9px] font-mono font-bold bg-black/60 px-1 rounded text-white">
+                              #{idx + 1}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB B: SHORT VIDEO UPLOADER WITH TRIMMER */}
+              {mediaUploadTab === 'video' && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Upload Short Video Clip <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="file"
+                    accept="video/*"
+                    onChange={handleSelectVideo}
+                    disabled={uploadingFeedMedia}
+                    className="w-full text-xs text-gray-500 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 dark:file:bg-blue-950/40 file:text-blue-600 dark:file:text-blue-400 hover:file:bg-blue-100 cursor-pointer"
+                  />
+                  <p className="text-[11px] text-gray-400">
+                    Short clips are limited to 15 seconds. If longer, the trimmer opens automatically.
+                  </p>
+
+                  {uploadingFeedMedia && (
+                    <div className="flex items-center gap-2 text-xs text-blue-500 font-semibold py-1">
+                      <span className="w-3.5 h-3.5 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
+                      <span>Processing and uploading video clip...</span>
+                    </div>
+                  )}
+
+                  {/* Attached Video Preview & Trim Control */}
+                  {feedForm.media_type === 'video' && feedForm.media_url && !uploadingFeedMedia && (
+                    <div className="mt-3 p-3 rounded-2xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 space-y-2.5">
+                      <div className="relative aspect-video rounded-xl bg-black overflow-hidden border border-gray-200 dark:border-gray-800">
+                        <video src={feedForm.media_url} controls playsInline className="w-full h-full object-contain" />
+                        {feedForm.duration_seconds > 0 && (
+                          <span className="absolute bottom-2 right-2 bg-black/75 backdrop-blur-sm text-white font-mono text-[10px] px-2 py-0.5 rounded font-bold">
+                            Duration: {feedForm.duration_seconds}s
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsTrimmerOpen(true)}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-600 dark:text-blue-400 text-xs font-bold transition-all cursor-pointer"
+                        >
+                          <Scissors size={13} />
+                          <span>Adjust / Re-Trim Clip</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFeedForm(f => ({ ...f, media_url: '', media_urls: [], duration_seconds: 0 }));
+                            setSelectedVideoFile(null);
+                            setSelectedVideoUrl('');
+                          }}
+                          className="text-xs text-red-500 font-bold hover:underline cursor-pointer"
+                        >
+                          Remove Video
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
@@ -1108,7 +1585,7 @@ export default function MediaManager() {
 
               <button
                 type="submit"
-                disabled={creatingFeedPost || !feedForm.media_url}
+                disabled={creatingFeedPost || (!feedForm.media_url && (!feedForm.media_urls || feedForm.media_urls.length === 0))}
                 className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-md shadow-blue-600/20 disabled:opacity-50 transition-all mt-2"
               >
                 <Camera size={14} />
@@ -1116,8 +1593,66 @@ export default function MediaManager() {
               </button>
             </form>
           </div>
+
+          {/* Compact Own Uploads List for Media Managers (So they can delete what they posted) */}
+          {isPureMediaManager && (() => {
+            const myPosts = (feedPosts || []).filter(p => Number(p.created_by_user_id) === Number(user?.id));
+            if (myPosts.length === 0) return null;
+            return (
+              <div className="k-card p-5 rounded-3xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-lg space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                    Your Uploads ({myPosts.length})
+                  </h4>
+                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                    Live on FanZone
+                  </span>
+                </div>
+                <div className="divide-y divide-gray-100 dark:divide-gray-800">
+                  {myPosts.map((post) => (
+                    <div key={post.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-12 h-12 rounded-xl bg-black overflow-hidden shrink-0 border border-gray-200 dark:border-gray-800">
+                          {post.media_type === 'video' || post.media_type === 'highlight_clip' ? (
+                            <video src={post.media_url} className="w-full h-full object-cover" />
+                          ) : (
+                            <img src={post.media_url} alt="" className="w-full h-full object-cover" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-gray-900 dark:text-white truncate">
+                            {post.caption || 'Photo / Clip Moment'}
+                          </p>
+                          <p className="text-[11px] text-gray-400">
+                            {new Date(post.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleDeleteFeedPost(post.id)}
+                        className="p-2 rounded-xl text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer shrink-0"
+                        title="Delete your upload"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
+
+      {/* Video Trimmer Modal */}
+      <VideoTrimmerModal
+        isOpen={isTrimmerOpen}
+        videoFile={selectedVideoFile}
+        videoUrl={selectedVideoUrl || feedForm.media_url}
+        maxDuration={15}
+        onTrimComplete={handleVideoTrimComplete}
+        onClose={() => setIsTrimmerOpen(false)}
+      />
 
     </div>
   );

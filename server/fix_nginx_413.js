@@ -1,30 +1,37 @@
-import { Client } from 'ssh2';
+// Helper script to verify custom report preview endpoints on production
+async function verifyReports() {
+  for (const slug of ['eland-oak-1', 'demo-tournament']) {
+    console.log(`\n=== Testing workspace: ${slug} ===`);
+    const tmplRes = await fetch('https://fixturegrid.co.zw/api/reports/templates', {
+      headers: { 'X-Organization-Slug': slug }
+    });
+    const tmpls = await tmplRes.json();
+    console.log(`Templates count (${slug}):`, tmpls.length, tmpls.map(t => `${t.id}: ${t.name} [${t.data_source}]`));
 
-const conn = new Client();
-conn.on('ready', () => {
-  console.log('Connected to VPS.');
-  conn.exec(`
-    echo "=== NGINX SITES-ENABLED FILES ==="
-    ls -la /etc/nginx/sites-enabled/
+    for (const ds of ['placement_events', 'match_fixtures', 'standings_medals', 'rosters_athletes']) {
+      const prevRes = await fetch('https://fixturegrid.co.zw/api/reports/preview', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Organization-Slug': slug
+        },
+        body: JSON.stringify({
+          dataSource: ds,
+          columns: [
+            { key: 'athlete_name' },
+            { key: 'team_name' },
+            { key: 'gender' },
+            { key: 'age_category' },
+            { key: 'total_events' }
+          ],
+          groupBy: 'gender',
+          filters: { status: 'all', gender: 'all', ageCategory: 'all', sportId: 'all', teamId: 'all' }
+        })
+      });
+      const prev = await prevRes.json();
+      console.log(`  [${ds}] totalCount: ${prev.totalCount}, sample row:`, prev.rows?.[0]);
+    }
+  }
+}
 
-    echo "=== CHECKING FOR FIXTUREGRID / SPORTS CONFIG ==="
-    grep -rn "sports-fixture-manager" /etc/nginx/
-    grep -rn "3010" /etc/nginx/
-    grep -rn "fixturegrid" /etc/nginx/
-  `, (err, stream) => {
-    if (err) throw err;
-    stream.on('data', d => process.stdout.write(d.toString()));
-    stream.stderr.on('data', d => process.stderr.write(d.toString()));
-    stream.on('close', () => conn.end());
-  });
-}).on('error', err => {
-  console.error('SSH Error:', err);
-}).connect({
-  host: '212.90.121.97',
-  port: 22,
-  username: 'root',
-  password: 'Somepass2026',
-  readyTimeout: 60000,
-  keepaliveInterval: 10000
-});
-
+verifyReports().catch(console.error);

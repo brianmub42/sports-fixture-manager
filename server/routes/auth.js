@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { query } from '../db.js';
 import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { hashToken, generateOTP, generateToken, sendPasswordResetEmail } from '../utils/email.js';
+import { evaluateOrgPaidAccess, getPlatformPricing, signPopUploadToken } from '../lib/pricing-helper.js';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'kalife-2026-secret-key-change-in-production';
@@ -78,6 +79,16 @@ router.post('/register', async (req, res) => {
 
 // Helper: Resolve all accessible active workspaces for a user
 async function getAccessibleWorkspacesForUser(user) {
+  if (user.role === 'superadmin') {
+    const allRes = await query(`
+      SELECT o.id, o.name, o.slug, o.event_title, o.created_at, 'superadmin' as role
+      FROM organizations o
+      WHERE (o.subscription_status IS NULL OR o.subscription_status != 'deactivated')
+      ORDER BY o.id DESC
+    `);
+    return allRes.rows;
+  }
+
   const emailLower = (user.email || '').trim().toLowerCase();
   const res = await query(`
     SELECT DISTINCT o.id, o.name, o.slug, o.event_title, o.created_at,
@@ -173,8 +184,39 @@ router.post('/login', async (req, res) => {
 
     if (!targetOrg && user.role !== 'superadmin') {
       return res.status(403).json({
-        error: 'No active tournament workspace is linked to this account. Please create a workspace or contact your administrator.'
+        error: 'No active tournament workspace is linked to this account. Please register your school or contact your administrator.'
       });
+    }
+
+    // HARD PAID-ONLY LOGIN GATE (exempts superadmin & the 1 permanent Demo Sandbox)
+    if (user.role !== 'superadmin' && targetOrg) {
+      const access = await evaluateOrgPaidAccess(targetOrg.id);
+      if (!access.allowed) {
+        const pricing = await getPlatformPricing();
+        const popUploadToken = signPopUploadToken(targetOrg.id, user.email);
+        const statusMessages = {
+          pending_payment: `Payment is required to activate "${targetOrg.name}". Pay ${pricing.currency_symbol}${pricing.term_price_usd}/term or ${pricing.currency_symbol}${pricing.annual_price_usd}/year and upload your Proof of Payment below.`,
+          pending_verification: `We have received your Proof of Payment for "${targetOrg.name}" and it is awaiting confirmation. You can log in as soon as it is approved.`,
+          suspended: `Your subscription for "${targetOrg.name}" has expired. Please renew (${pricing.currency_symbol}${pricing.term_price_usd}/term or ${pricing.currency_symbol}${pricing.annual_price_usd}/year) and upload your Proof of Payment to restore access.`,
+          deactivated: `This school workspace ("${targetOrg.name}") has been deactivated. Please contact ${pricing.support_email}.`
+        };
+
+        return res.status(402).json({
+          error: statusMessages[access.status] || statusMessages.pending_payment,
+          code: 'PAYMENT_REQUIRED',
+          subscription_status: access.status,
+          school: {
+            id: targetOrg.id,
+            name: targetOrg.name,
+            slug: targetOrg.slug,
+            billing_cycle: access.org?.billing_cycle || 'term',
+            payment_reference: access.org?.payment_reference || `FG-${String(targetOrg.id).padStart(4, '0')}`,
+            pop_uploaded_at: access.org?.pop_uploaded_at || null
+          },
+          pricing,
+          pop_upload_token: popUploadToken
+        });
+      }
     }
 
     let effectiveRole = user.role;
@@ -243,6 +285,18 @@ router.post('/switch-tournament', authMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Tournament workspace not found' });
     }
     const targetOrg = orgRes.rows[0];
+
+    // Enforce paid-only gate when switching into another workspace (superadmin & demo exempt)
+    if (req.user.role !== 'superadmin') {
+      const access = await evaluateOrgPaidAccess(targetOrg.id);
+      if (!access.allowed) {
+        return res.status(402).json({
+          error: `Cannot switch to "${targetOrg.name}" because its subscription is not active (${access.status}).`,
+          code: 'PAYMENT_REQUIRED',
+          subscription_status: access.status
+        });
+      }
+    }
 
     // Check user permission for target workspace
     let userRole = 'viewer';

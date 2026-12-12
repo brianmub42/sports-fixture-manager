@@ -18,6 +18,22 @@ export default function WorkspacesTab({ tenants, isLoading }) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [customDays, setCustomDays] = useState({});
   const [customDates, setCustomDates] = useState({});
+  const [selectedIds, setSelectedIds] = useState([]);
+
+  const bulkMutation = useMutation({
+    mutationFn: (payload) => superadminApi.bulkTenantAction(payload).then((r) => r.data),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['superadmin_tenants'] });
+      queryClient.invalidateQueries({ queryKey: ['superadmin_crm_overview'] });
+      setSelectedIds([]);
+      showToast(res.message || 'Bulk action completed!', 'success');
+    },
+    onError: (err) => showToast(err.response?.data?.error || 'Bulk action failed', 'error')
+  });
+
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   // Modals state
   const [editingTenant, setEditingTenant] = useState(null);
@@ -124,7 +140,7 @@ export default function WorkspacesTab({ tenants, isLoading }) {
 
     const matchesStatus = 
       statusFilter === 'all' || 
-      (statusFilter === 'pending' && tenant.subscription_status === 'pending_verification') ||
+      (statusFilter === 'pending' && ['pending_verification', 'pending_payment'].includes(tenant.subscription_status)) ||
       (statusFilter === 'active' && (tenant.subscription_status === 'active' || tenant.subscription_status === 'grace_period')) ||
       (statusFilter === 'suspended' && tenant.subscription_status === 'suspended') ||
       (statusFilter === 'deactivated' && tenant.subscription_status === 'deactivated');
@@ -133,7 +149,7 @@ export default function WorkspacesTab({ tenants, isLoading }) {
   });
 
   const totalCount = tenants?.length || 0;
-  const pendingCount = tenants?.filter(t => t.subscription_status === 'pending_verification').length || 0;
+  const pendingCount = tenants?.filter(t => ['pending_verification', 'pending_payment'].includes(t.subscription_status)).length || 0;
   const activeCount = tenants?.filter(t => t.subscription_status === 'active' || t.subscription_status === 'grace_period').length || 0;
   const suspendedCount = tenants?.filter(t => t.subscription_status === 'suspended').length || 0;
   const deactivatedCount = tenants?.filter(t => t.subscription_status === 'deactivated').length || 0;
@@ -223,12 +239,65 @@ export default function WorkspacesTab({ tenants, isLoading }) {
         </div>
       </div>
 
+      {/* Bulk Actions Toolbar (when 1+ schools selected) */}
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs">
+          <span className="font-black text-indigo-800 dark:text-indigo-200">
+            {selectedIds.length} school{selectedIds.length === 1 ? '' : 's'} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => bulkMutation.mutate({ tenant_ids: selectedIds, action: 'enable_archive_mode' })}
+              disabled={bulkMutation.isPending}
+              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+            >
+              Set Off-Season Archive
+            </button>
+            <button
+              type="button"
+              onClick={() => bulkMutation.mutate({ tenant_ids: selectedIds, action: 'disable_archive_mode' })}
+              disabled={bulkMutation.isPending}
+              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+            >
+              Exit Archive Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => bulkMutation.mutate({ tenant_ids: selectedIds, action: 'extend_days', days: 120 })}
+              disabled={bulkMutation.isPending}
+              className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer"
+            >
+              Extend +120d (Term)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="px-2.5 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Directory Table */}
       <div className="k-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse">
             <thead>
               <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50">
+                <th className="py-3 pl-4 pr-1 w-8">
+                  <input
+                    type="checkbox"
+                    checked={filteredTenants.length > 0 && selectedIds.length === filteredTenants.length}
+                    onChange={(e) =>
+                      setSelectedIds(e.target.checked ? filteredTenants.map((t) => t.id) : [])
+                    }
+                    className="cursor-pointer"
+                    title="Select all visible schools"
+                  />
+                </th>
                 <th className="text-left py-3 px-4 text-xs font-semibold uppercase tracking-wider text-gray-500">Workspace / Event</th>
                 <th className="text-left py-3 px-4 text-xs font-semibold uppercase tracking-wider text-gray-500">Resources &amp; Quotas</th>
                 <th className="text-left py-3 px-4 text-xs font-semibold uppercase tracking-wider text-gray-500">Status</th>
@@ -240,7 +309,7 @@ export default function WorkspacesTab({ tenants, isLoading }) {
             <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
               {filteredTenants.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="text-center py-8 text-xs text-gray-500">
+                  <td colSpan={7} className="text-center py-8 text-xs text-gray-500">
                     No workspaces found matching the criteria.
                   </td>
                 </tr>
@@ -249,9 +318,31 @@ export default function WorkspacesTab({ tenants, isLoading }) {
                   const hasPop = !!tenant.pop_file_url;
                   return (
                     <tr key={tenant.id} className="hover:bg-gray-50/50 dark:hover:bg-gray-900/20 transition-colors">
+                      <td className="py-3 pl-4 pr-1 align-top">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(tenant.id)}
+                          onChange={() => toggleSelect(tenant.id)}
+                          className="mt-1 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3 px-4">
-                        <div className="font-bold text-slate-800 dark:text-slate-200 text-sm">{tenant.name}</div>
-                        <div className="text-xs text-gray-400 font-mono">slug: {tenant.slug}</div>
+                        <div className="font-bold text-slate-800 dark:text-slate-200 text-sm flex items-center gap-1.5 flex-wrap">
+                          <span>{tenant.name}</span>
+                          {tenant.is_demo && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300">
+                              Demo Sandbox
+                            </span>
+                          )}
+                          {!tenant.is_demo && tenant.billing_cycle && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              {tenant.billing_cycle === 'annual' ? 'Annual ($400)' : 'Term ($150)'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-gray-400 font-mono">
+                          slug: {tenant.slug} {tenant.payment_reference ? `· Ref: ${tenant.payment_reference}` : ''}
+                        </div>
                         {tenant.event_title && (
                           <div className="text-[11px] text-blue-500 font-medium mt-0.5">Event: {tenant.event_title}</div>
                         )}
@@ -362,7 +453,7 @@ export default function WorkspacesTab({ tenants, isLoading }) {
                           <div className="flex items-center gap-1">
                             <input
                               type="number"
-                              placeholder="Days"
+                              placeholder={tenant.billing_cycle === 'annual' ? '365' : '120'}
                               value={customDays[tenant.id] || ''}
                               onChange={(e) => setCustomDays({ ...customDays, [tenant.id]: e.target.value })}
                               className="w-14 px-1 py-0.5 text-xs border border-gray-300 dark:border-gray-700 rounded bg-white dark:bg-gray-800 font-semibold"
@@ -370,7 +461,8 @@ export default function WorkspacesTab({ tenants, isLoading }) {
                             <button
                               type="button"
                               onClick={() => {
-                                const days = customDays[tenant.id] ? parseInt(customDays[tenant.id], 10) : 120;
+                                const defaultDays = tenant.billing_cycle === 'annual' ? 365 : 120;
+                                const days = customDays[tenant.id] ? parseInt(customDays[tenant.id], 10) : defaultDays;
                                 approveMutation.mutate({ id: tenant.id, days });
                               }}
                               className="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-1 px-1.5 rounded flex items-center justify-center gap-1 cursor-pointer"

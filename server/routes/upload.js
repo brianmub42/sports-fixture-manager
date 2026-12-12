@@ -2,10 +2,16 @@ import { Router } from 'express';
 import multer from 'multer';
 import xlsx from 'xlsx';
 import path from 'path';
+import fs from 'fs';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
+import util from 'util';
 import { query } from '../db.js';
+
+const execFilePromise = util.promisify(execFile);
 import { authMiddleware, requireAdmin, requireMediaOrAdmin } from '../middleware/auth.js';
 import { sendPopUploadNotification } from '../lib/email.js';
+import { verifyPopUploadToken } from '../lib/pricing-helper.js';
 import { classifySport, classifyVenue } from '../lib/sportClassifier.js';
 import { parseSafeLocalDate } from '../lib/scheduler.js';
 import { checkStorageQuota } from '../middleware/quota.js';
@@ -278,6 +284,60 @@ router.post('/pop', authMiddleware, requireAdmin, upload.single('pop'), checkSto
   }
 });
 
+// POST /api/upload/pop-public
+// Allows an unpaid / pending school to submit Proof of Payment using its scoped pop_upload_token (no app session required)
+router.post('/pop-public', upload.single('pop'), async (req, res) => {
+  try {
+    const token = req.body.pop_upload_token || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!token) {
+      return res.status(401).json({ error: 'Missing payment upload token. Please sign in or register again.' });
+    }
+
+    let decoded;
+    try {
+      decoded = verifyPopUploadToken(token);
+    } catch {
+      return res.status(401).json({ error: 'Payment upload session expired. Please sign in again to refresh.' });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please select a Proof of Payment file (PDF, PNG, or JPG).' });
+    }
+
+    const popUrl = `/uploads/${req.file.filename}`;
+    const cycle = req.body.billing_cycle === 'annual' ? 'annual' : req.body.billing_cycle === 'term' ? 'term' : null;
+
+    const result = await query(
+      `UPDATE organizations
+       SET pop_file_url = $1,
+           pop_uploaded_at = NOW(),
+           billing_cycle = COALESCE($2, billing_cycle),
+           subscription_status = 'pending_verification'
+       WHERE id = $3
+       RETURNING id, name, payment_reference, billing_cycle, pop_uploaded_at`,
+      [popUrl, cycle, decoded.organization_id]
+    );
+
+    const org = result.rows[0];
+    if (!org) {
+      return res.status(404).json({ error: 'School workspace not found' });
+    }
+
+    sendPopUploadNotification(org.name, org.pop_uploaded_at).catch((err) => {
+      console.error('[Email Trigger Error] sendPopUploadNotification:', err);
+    });
+
+    res.json({
+      success: true,
+      popFileUrl: popUrl,
+      subscription_status: 'pending_verification',
+      message: `Proof of Payment received for "${org.name}" (Ref: ${org.payment_reference}). You will be able to log in as soon as payment is confirmed.`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/upload/sponsor-logo (Admin or Media Manager)
 router.post('/sponsor-logo', authMiddleware, requireMediaOrAdmin, upload.single('sponsorLogo'), checkStorageQuota, async (req, res) => {
   try {
@@ -308,6 +368,81 @@ router.post('/feed-media', authMiddleware, requireMediaOrAdmin, upload.single('m
     res.json({ success: true, mediaUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/upload/feed-media-batch (Upload multiple images/photos at once)
+router.post('/feed-media-batch', authMiddleware, requireMediaOrAdmin, upload.array('media', 15), checkStorageQuota, async (req, res) => {
+  try {
+    if (!req.files || req.files.length === 0) {
+      return res.status(400).json({ error: 'No media files uploaded' });
+    }
+    const mediaUrls = req.files.map(file => `/uploads/${file.filename}`);
+    res.json({ success: true, mediaUrls });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/upload/trim-video (Interactive video trimmer endpoint)
+router.post('/trim-video', authMiddleware, requireMediaOrAdmin, async (req, res) => {
+  try {
+    const { videoUrl, startTime = 0, endTime } = req.body;
+    if (!videoUrl) {
+      return res.status(400).json({ error: 'videoUrl is required' });
+    }
+
+    const filename = path.basename(videoUrl);
+    const inputPath = path.resolve('uploads', filename);
+    if (!fs.existsSync(inputPath)) {
+      return res.status(404).json({ error: 'Source video file not found on server' });
+    }
+
+    const start = Math.max(0, parseFloat(startTime) || 0);
+    let end = parseFloat(endTime);
+    if (isNaN(end) || end <= start) {
+      end = start + 15;
+    }
+    const duration = Math.min(30, end - start);
+    const adjustedEnd = start + duration;
+
+    const outExt = path.extname(filename).toLowerCase() || '.mp4';
+    const outFilename = `trimmed_${crypto.randomBytes(12).toString('hex')}${outExt}`;
+    const outputPath = path.resolve('uploads', outFilename);
+
+    try {
+      // First attempt fast stream copy (lossless, instant)
+      await execFilePromise('ffmpeg', [
+        '-y',
+        '-ss', start.toFixed(2),
+        '-to', adjustedEnd.toFixed(2),
+        '-i', inputPath,
+        '-c', 'copy',
+        outputPath
+      ]);
+    } catch (copyErr) {
+      console.warn('ffmpeg copy failed, falling back to fast re-encode:', copyErr.message);
+      await execFilePromise('ffmpeg', [
+        '-y',
+        '-ss', start.toFixed(2),
+        '-to', adjustedEnd.toFixed(2),
+        '-i', inputPath,
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '23',
+        '-c:a', 'aac',
+        outputPath
+      ]);
+    }
+
+    res.json({
+      success: true,
+      mediaUrl: `/uploads/${outFilename}`,
+      duration: Math.round(duration)
+    });
+  } catch (err) {
+    console.error('Video trim error:', err);
+    res.status(500).json({ error: 'Video trimming failed: ' + err.message });
   }
 });
 

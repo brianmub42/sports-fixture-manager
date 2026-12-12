@@ -3,8 +3,9 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { useOrganization } from '../contexts/OrganizationContext.jsx';
 import { useNavigate } from 'react-router-dom';
 import { useSettings } from '../hooks/useFixtures.js';
-import { authApi } from '../api.js';
-import { Lock, Mail, User, ShieldAlert, ArrowLeft, Loader2, Eye, EyeOff, KeyRound, CheckCircle2, RefreshCw } from 'lucide-react';
+import { authApi, uploadApi } from '../api.js';
+import { downloadProFormaInvoicePdf } from '../utils/bursarAndSeasonPdf.js';
+import { Lock, Mail, User, ShieldAlert, ArrowLeft, Loader2, Eye, EyeOff, KeyRound, CheckCircle2, RefreshCw, Upload, CreditCard } from 'lucide-react';
 import ThemeToggle from '../components/ThemeToggle.jsx';
 
 export default function Login() {
@@ -13,11 +14,14 @@ export default function Login() {
   const navigate = useNavigate();
   const isRealActiveOrg = Boolean(activeOrg && activeOrg.slug !== 'demo-tournament');
   const { data: settings } = useSettings({ enabled: Boolean(activeOrg) });
- 
+
   // If already logged in, open the user's console / workspace straight away
   useEffect(() => {
     if (user?.role === 'superadmin') {
       navigate('/superadmin', { replace: true });
+    } else if (user?.role === 'media_manager') {
+      if (user?.organization_slug) setActiveOrgSlug(user.organization_slug);
+      navigate('/media', { replace: true });
     } else if (user?.organization_slug) {
       setActiveOrgSlug(user.organization_slug);
       navigate('/', { replace: true });
@@ -44,6 +48,13 @@ export default function Login() {
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+
+  // Paid-Only Login Gate state (when login returns 402 PAYMENT_REQUIRED)
+  const [paymentGate, setPaymentGate] = useState(null);
+  const [gateCycle, setGateCycle] = useState('term');
+  const [popFile, setPopFile] = useState(null);
+  const [popUploading, setPopUploading] = useState(false);
+  const [popMessage, setPopMessage] = useState('');
 
   // Forgot Password Modal / Workflow states
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -90,9 +101,20 @@ export default function Login() {
       if (resolvedSlug && setActiveOrgSlug) {
         setActiveOrgSlug(resolvedSlug, res?.organization || null);
       }
-      navigate('/', { replace: true });
+      if (res?.user?.role === 'media_manager') {
+        navigate('/media', { replace: true });
+      } else {
+        navigate('/', { replace: true });
+      }
     } catch (err) {
-      if (err.response?.data?.code === 'USER_ALREADY_EXISTS') {
+      if (err.response?.data?.code === 'PAYMENT_REQUIRED') {
+        const data = err.response.data;
+        setPaymentGate(data);
+        setGateCycle(data.school?.billing_cycle || 'term');
+        setPopMessage('');
+        setPopFile(null);
+        setError('');
+      } else if (err.response?.data?.code === 'USER_ALREADY_EXISTS') {
         setIsRegister(false);
         setError('You already have an account with this email. Please enter your password to sign in and manage this tournament.');
       } else {
@@ -100,6 +122,23 @@ export default function Login() {
       }
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleGatePopUpload = async (e) => {
+    e.preventDefault();
+    if (!popFile || !paymentGate?.pop_upload_token) return;
+    setPopUploading(true);
+    setError('');
+    try {
+      const res = await uploadApi.uploadPopPublic(popFile, paymentGate.pop_upload_token, gateCycle);
+      setPopMessage(res.data?.message || 'Proof of Payment uploaded! Your school will be unlocked once confirmed.');
+      setPaymentGate((prev) => prev ? { ...prev, subscription_status: 'pending_verification' } : prev);
+      setPopFile(null);
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to upload Proof of Payment. Please try again.');
+    } finally {
+      setPopUploading(false);
     }
   };
 
@@ -169,7 +208,7 @@ export default function Login() {
   return (
     <div className="min-h-screen flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 bg-gradient-to-br from-white via-slate-50 to-gray-100 dark:from-gray-950 dark:via-slate-900 dark:to-gray-950">
       <div className="max-w-md w-full space-y-8 bg-white dark:bg-gray-900/60 backdrop-blur-md p-8 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-xl relative">
-        
+
         {/* Header navigation & ThemeToggle */}
         <div className="flex items-center justify-between">
           <button
@@ -201,7 +240,137 @@ export default function Login() {
           )}
         </div>
 
-        {/* Form */}
+        {/* Paid-Only Subscription Gate Screen */}
+        {paymentGate ? (
+          <div className="mt-6 space-y-4">
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4" />
+                  {paymentGate.subscription_status === 'pending_verification'
+                    ? 'POP Under Review'
+                    : paymentGate.subscription_status === 'suspended'
+                      ? 'Subscription Expired'
+                      : 'Payment Required'}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-gray-900 border border-amber-200 dark:border-amber-800 font-mono text-[11px] font-black text-amber-900 dark:text-amber-200">
+                  Ref: {paymentGate.school?.payment_reference}
+                </span>
+              </div>
+              <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                {paymentGate.error}
+              </p>
+            </div>
+
+            {/* Fixed Term vs Annual Pricing Selector */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setGateCycle('term')}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  gateCycle === 'term'
+                    ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 ring-1 ring-blue-500'
+                    : 'border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50'
+                }`}
+              >
+                <div className="text-[11px] font-bold text-gray-500 dark:text-gray-400">Per Term</div>
+                <div className="text-lg font-black text-gray-900 dark:text-white">
+                  {paymentGate.pricing?.currency_symbol || '$'}{paymentGate.pricing?.term_price_usd ?? 150}
+                </div>
+                <div className="text-[10px] text-gray-500">{paymentGate.pricing?.term_duration_days ?? 120} days access</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGateCycle('annual')}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer relative ${
+                  gateCycle === 'annual'
+                    ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 ring-1 ring-emerald-500'
+                    : 'border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50'
+                }`}
+              >
+                <span className="absolute -top-2 right-2 px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase bg-emerald-600 text-white">
+                  Save $50
+                </span>
+                <div className="text-[11px] font-bold text-gray-500 dark:text-gray-400">Annual</div>
+                <div className="text-lg font-black text-gray-900 dark:text-white">
+                  {paymentGate.pricing?.currency_symbol || '$'}{paymentGate.pricing?.annual_price_usd ?? 400}
+                </div>
+                <div className="text-[10px] text-gray-500">{paymentGate.pricing?.annual_duration_days ?? 365} days access</div>
+              </button>
+            </div>
+
+            {paymentGate.pricing?.payment_instructions && (
+              <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-950/70 border border-gray-200 dark:border-gray-800 text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed space-y-2">
+                <div><strong>Payment Instructions:</strong> {paymentGate.pricing.payment_instructions}</div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadProFormaInvoicePdf({
+                      schoolName: paymentGate.school?.name,
+                      reference: paymentGate.school?.payment_reference,
+                      billingCycle: gateCycle,
+                      amount: gateCycle === 'annual' ? (paymentGate.pricing?.annual_price_usd ?? 400) : (paymentGate.pricing?.term_price_usd ?? 150),
+                      currencySymbol: paymentGate.pricing?.currency_symbol || '$',
+                      durationDays: gateCycle === 'annual' ? (paymentGate.pricing?.annual_duration_days ?? 365) : (paymentGate.pricing?.term_duration_days ?? 120),
+                      paymentInstructions: paymentGate.pricing?.payment_instructions,
+                      supportEmail: paymentGate.pricing?.support_email
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold text-[11px] hover:opacity-90 cursor-pointer"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Download Bursar Pro-Forma Invoice (PDF)</span>
+                </button>
+              </div>
+            )}
+
+            {popMessage && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{popMessage}</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleGatePopUpload} className="space-y-3">
+              <label className="block">
+                <span className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1.5">
+                  Upload Proof of Payment (PDF, JPG, PNG)
+                </span>
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  onChange={(e) => setPopFile(e.target.files?.[0] || null)}
+                  className="block w-full text-xs text-gray-600 dark:text-gray-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-blue-950/50 dark:file:text-blue-300 cursor-pointer"
+                />
+              </label>
+
+              <button
+                type="submit"
+                disabled={!popFile || popUploading}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all"
+              >
+                {popUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                <span>{popUploading ? 'Uploading Receipt...' : 'Submit Proof of Payment'}</span>
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => { setPaymentGate(null); setError(''); setPopMessage(''); }}
+              className="w-full py-2 text-xs font-semibold text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 cursor-pointer"
+            >
+              ← Try signing in with another account
+            </button>
+          </div>
+        ) : (
+        /* Form */
         <form className="mt-8 space-y-5" onSubmit={handleSubmit}>
           {infoMessage && (
             <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-blue-300 text-xs flex items-center gap-2">
@@ -310,6 +479,7 @@ export default function Login() {
             )}
           </button>
         </form>
+        )}
 
         {/* Form selector */}
         {isRealActiveOrg && !settings?.has_users && (
@@ -331,7 +501,7 @@ export default function Login() {
       {showForgotModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-6">
-            
+
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">

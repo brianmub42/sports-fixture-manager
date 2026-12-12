@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, FolderKanban, Play, BarChart3, Settings, Trophy, Calendar, Activity, List, MapPin, Upload, Wand2, Network, Tv, LineChart, Award, ShieldCheck, Megaphone, FileText } from 'lucide-react';
+import { ChevronDown, FolderKanban, Play, BarChart3, Settings, Trophy, Calendar, Activity, List, MapPin, Upload, Wand2, Network, Tv, LineChart, Award, ShieldCheck, Megaphone, FileText, Archive } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.jsx';
 
 const categories = [
@@ -39,6 +39,7 @@ const categories = [
       { to: '/standings', label: 'Standings', icon: BarChart3 },
       { to: '/log', label: 'Log', icon: List },
       { to: '/reports', label: 'Tournament Reports', icon: FileText },
+      { to: '/seasons', label: 'Seasons & Records', icon: Archive },
     ]
   },
   {
@@ -86,6 +87,10 @@ export default function Navigation() {
       return pathname.startsWith(link.to);
     });
   };
+
+  if (user?.role === 'media_manager') {
+    return null;
+  }
 
   return (
     <nav className="mb-6 relative z-30 flex justify-center">

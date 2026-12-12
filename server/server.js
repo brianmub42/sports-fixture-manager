@@ -22,6 +22,8 @@ import sportRoutes from './routes/sports.js';
 import superadminRoutes from './routes/superadmin.js';
 import mediaRoutes from './routes/media.js';
 import reportRoutes from './routes/reports.js';
+import seasonRoutes from './routes/seasons.js';
+import supportRoutes from './routes/support.js';
 import { tenantMiddleware } from './middleware/tenant.js';
 import { billingMiddleware } from './middleware/billing.js';
 import { checkMaintenanceMode } from './middleware/quota.js';
@@ -114,6 +116,8 @@ app.use('/api/sports', sportRoutes);
 app.use('/api/superadmin', superadminRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/api/reports', reportRoutes);
+app.use('/api/seasons', seasonRoutes);
+app.use('/api/support', supportRoutes);
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
 

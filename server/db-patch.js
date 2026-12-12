@@ -165,6 +165,9 @@ async function runPatch() {
 
       CREATE INDEX IF NOT EXISTS idx_feed_org_created ON spectator_feed_posts(organization_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_feed_org_story ON spectator_feed_posts(organization_id, is_story_highlight);
+
+      ALTER TABLE spectator_feed_posts 
+      ADD COLUMN IF NOT EXISTS media_urls JSONB DEFAULT '[]'::jsonb;
     `);
 
     // 9. Add is_relay to athletics_events & backfill existing relay events
@@ -286,7 +289,301 @@ async function runPatch() {
             ($1, 'Official Medal Ceremony Protocol', 'Final championship standings protocol with gold, silver, bronze counts and total team points.', 'awards', 'standings_medals', 'portrait', 'a4', true, $4)
         `, [org.id, JSON.stringify(galaConfig), JSON.stringify(houseDossierConfig), JSON.stringify(medalCeremonyConfig)]);
       }
+
+      // Ensure "Championship Standings By Gender" exists for every organization
+      const genderStandingsCheck = await query(
+        "SELECT id FROM report_templates WHERE organization_id = $1 AND LOWER(name) = LOWER('Championship Standings By Gender')",
+        [org.id]
+      );
+      if (genderStandingsCheck.rows.length === 0) {
+        const genderStandingsConfig = {
+          title: "Championship Standings By Gender",
+          subtitle: "Official Boys & Girls Division Points & Medal Standings",
+          orientation: "portrait",
+          density: "standard",
+          showSignatureBlock: true,
+          signatureLabel: "Chief Timekeeper & Referee Signature",
+          groupBy: "gender",
+          showSubtotals: true,
+          columns: [
+            { key: "position_rank", label: "Rank", width: 14, align: "center" },
+            { key: "team_name", label: "House / Team", width: 38, align: "left" },
+            { key: "gender", label: "Gender", width: 18, align: "center" },
+            { key: "events_entered", label: "Events", width: 16, align: "center" },
+            { key: "gold_count", label: "Gold (1st)", width: 18, align: "center" },
+            { key: "silver_count", label: "Silver (2nd)", width: 18, align: "center" },
+            { key: "bronze_count", label: "Bronze (3rd)", width: 18, align: "center" },
+            { key: "total_medals", label: "Total Medals", width: 20, align: "center" },
+            { key: "total_points", label: "Total Points", width: 22, align: "right" }
+          ],
+          filters: { gender: "all", status: "all", teamId: "all", sportId: "all", venueId: "all", ageCategory: "all" }
+        };
+        await query(`
+          INSERT INTO report_templates (organization_id, name, description, category, data_source, orientation, page_size, is_favorite, config)
+          VALUES ($1, 'Championship Standings By Gender', 'Division standings broken down by Boys and Girls with events contested, medals, and points.', 'awards', 'standings_medals', 'portrait', 'a4', true, $2)
+        `, [org.id, JSON.stringify(genderStandingsConfig)]);
+      }
     }
+
+    // Heal any truncated 1-character report titles (e.g. "C" -> full template name)
+    await query(`
+      UPDATE report_templates
+      SET config = jsonb_set(config, '{title}', to_jsonb(name))
+      WHERE LENGTH(TRIM(COALESCE(config->>'title', ''))) <= 1
+    `);
+
+    // Ensure spectator_spirit_cheers table exists
+    await query(`
+      CREATE TABLE IF NOT EXISTS spectator_spirit_cheers (
+        id SERIAL PRIMARY KEY,
+        organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+        team_identifier VARCHAR(100) NOT NULL,
+        team_name VARCHAR(150),
+        cheer_count INTEGER DEFAULT 0,
+        updated_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(organization_id, team_identifier)
+      );
+      CREATE INDEX IF NOT EXISTS idx_spirit_cheers_org ON spectator_spirit_cheers(organization_id);
+    `);
+
+    // Ensure spectator_feed_posts has audit columns for media_manager attribution
+    await query(`
+      ALTER TABLE spectator_feed_posts
+      ADD COLUMN IF NOT EXISTS created_by_user_id INT REFERENCES users(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS created_by_email VARCHAR(100);
+      CREATE INDEX IF NOT EXISTS idx_feed_created_by ON spectator_feed_posts(created_by_user_id);
+    `);
+
+    // Ensure tv_adverts has sponsor tier, booth voucher, and ROI telemetry columns
+    await query(`
+      ALTER TABLE tv_adverts
+      ADD COLUMN IF NOT EXISTS sponsor_tier VARCHAR(30) DEFAULT 'partner',
+      ADD COLUMN IF NOT EXISTS voucher_title VARCHAR(150),
+      ADD COLUMN IF NOT EXISTS voucher_description VARCHAR(255),
+      ADD COLUMN IF NOT EXISTS cta_label VARCHAR(80),
+      ADD COLUMN IF NOT EXISTS impressions_count INT DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS clicks_count INT DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS claims_count INT DEFAULT 0;
+    `);
+
+    // =========================================================================
+    // FEATURE 1 & 2: SEASONS, SCHOOL RECORDS, ARCHIVE MODE & SCHOOL CRM
+    // =========================================================================
+    console.log('Ensuring seasons, school_records, and School CRM tables exist...');
+    await query(`
+      ALTER TABLE organizations
+      ADD COLUMN IF NOT EXISTS archive_mode BOOLEAN DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS crm_stage VARCHAR(30) DEFAULT 'active_client',
+      ADD COLUMN IF NOT EXISTS school_type VARCHAR(40) DEFAULT 'high_school',
+      ADD COLUMN IF NOT EXISTS province_region VARCHAR(80);
+
+      CREATE TABLE IF NOT EXISTS seasons (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          name VARCHAR(120) NOT NULL,
+          year INT DEFAULT EXTRACT(YEAR FROM NOW())::int,
+          term VARCHAR(40) DEFAULT 'Term 1',
+          status VARCHAR(20) DEFAULT 'active',
+          is_current BOOLEAN DEFAULT FALSE,
+          start_date DATE,
+          end_date DATE,
+          archived_at TIMESTAMP,
+          archived_by INT REFERENCES users(id) ON DELETE SET NULL,
+          summary_snapshot JSONB DEFAULT '{}'::jsonb,
+          notes TEXT,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_seasons_org_current ON seasons(organization_id, is_current);
+
+      ALTER TABLE fixtures
+      ADD COLUMN IF NOT EXISTS season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE;
+      CREATE INDEX IF NOT EXISTS idx_fixtures_org_archived ON fixtures(organization_id, is_archived);
+      CREATE INDEX IF NOT EXISTS idx_fixtures_season ON fixtures(season_id);
+
+      ALTER TABLE athletics_events
+      ADD COLUMN IF NOT EXISTS season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE;
+      CREATE INDEX IF NOT EXISTS idx_athletics_org_archived ON athletics_events(organization_id, is_archived);
+      CREATE INDEX IF NOT EXISTS idx_athletics_season ON athletics_events(season_id);
+
+      CREATE TABLE IF NOT EXISTS school_records (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+          sport_name VARCHAR(80) NOT NULL,
+          event_name VARCHAR(120) NOT NULL,
+          category VARCHAR(60) DEFAULT 'Open',
+          record_type VARCHAR(30) DEFAULT 'time',
+          record_value VARCHAR(60) NOT NULL,
+          numeric_value NUMERIC(12, 3),
+          holder_name VARCHAR(150) NOT NULL,
+          team_name VARCHAR(100),
+          team_code VARCHAR(20),
+          achieved_at DATE DEFAULT CURRENT_DATE,
+          season_name VARCHAR(120),
+          is_active BOOLEAN DEFAULT TRUE,
+          notes TEXT,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_school_records_org ON school_records(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_school_records_active ON school_records(organization_id, is_active);
+
+      CREATE TABLE IF NOT EXISTS school_contacts (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          name VARCHAR(120) NOT NULL,
+          role VARCHAR(60) DEFAULT 'Sports Director',
+          email VARCHAR(120),
+          phone VARCHAR(40),
+          is_primary BOOLEAN DEFAULT FALSE,
+          notes TEXT,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_school_contacts_org ON school_contacts(organization_id);
+
+      CREATE TABLE IF NOT EXISTS school_crm_notes (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          author_id INT REFERENCES users(id) ON DELETE SET NULL,
+          author_name VARCHAR(100),
+          category VARCHAR(30) DEFAULT 'general',
+          content TEXT NOT NULL,
+          follow_up_date DATE,
+          is_pinned BOOLEAN DEFAULT FALSE,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_school_crm_notes_org ON school_crm_notes(organization_id, created_at DESC);
+    `);
+
+    // Backfill an initial active season for every organization that doesn't have one yet
+    const orgsWithoutSeason = await query(`
+      SELECT o.id, o.event_title, o.created_at
+      FROM organizations o
+      WHERE NOT EXISTS (SELECT 1 FROM seasons s WHERE s.organization_id = o.id)
+    `);
+    for (const org of orgsWithoutSeason.rows) {
+      const yr = org.created_at ? new Date(org.created_at).getFullYear() : new Date().getFullYear();
+      const seasonName = org.event_title ? `${org.event_title} (${yr})` : `${yr} Season`;
+      const inserted = await query(`
+        INSERT INTO seasons (organization_id, name, year, term, status, is_current, start_date)
+        VALUES ($1, $2, $3, 'Term 1', 'active', TRUE, COALESCE($4::date, CURRENT_DATE))
+        RETURNING id
+      `, [org.id, seasonName.slice(0, 120), yr, org.created_at]);
+      const seasonId = inserted.rows[0].id;
+      await query(
+        'UPDATE fixtures SET season_id = $1 WHERE organization_id = $2 AND season_id IS NULL',
+        [seasonId, org.id]
+      );
+      await query(
+        'UPDATE athletics_events SET season_id = $1 WHERE organization_id = $2 AND season_id IS NULL',
+        [seasonId, org.id]
+      );
+    }
+
+    // =========================================================================
+    // FEATURE 3: PAID-ONLY LOGIN GATE, SINGLE DEMO SANDBOX & ACTIVATION CODES
+    // =========================================================================
+    console.log('Ensuring single demo sandbox, pricing defaults, and activation_codes table...');
+    await query(`
+      ALTER TABLE organizations
+      ADD COLUMN IF NOT EXISTS is_demo BOOLEAN DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS billing_cycle VARCHAR(20) DEFAULT 'term',
+      ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(40);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_single_demo_org
+        ON organizations(is_demo) WHERE is_demo = TRUE;
+
+      CREATE TABLE IF NOT EXISTS activation_codes (
+          id SERIAL PRIMARY KEY,
+          code VARCHAR(32) UNIQUE NOT NULL,
+          billing_cycle VARCHAR(20) NOT NULL DEFAULT 'term',
+          duration_days INT NOT NULL DEFAULT 120,
+          amount_usd NUMERIC(10, 2) NOT NULL DEFAULT 150.00,
+          school_hint VARCHAR(150),
+          created_by INT REFERENCES users(id) ON DELETE SET NULL,
+          redeemed_by_org_id INT REFERENCES organizations(id) ON DELETE SET NULL,
+          redeemed_at TIMESTAMP,
+          expires_at TIMESTAMP,
+          is_revoked BOOLEAN DEFAULT FALSE,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_activation_codes_code ON activation_codes(code);
+
+      -- Ensure demo-tournament is marked as the single permanent Demo Sandbox
+      UPDATE organizations
+      SET is_demo = TRUE, subscription_status = 'active', term_expires_at = NOW() + INTERVAL '10 years'
+      WHERE slug = 'demo-tournament'
+        AND NOT EXISTS (SELECT 1 FROM organizations WHERE is_demo = TRUE AND slug != 'demo-tournament');
+
+      -- Backfill payment_reference for any organizations missing one
+      UPDATE organizations
+      SET payment_reference = 'FG-' || LPAD(id::text, 4, '0')
+      WHERE payment_reference IS NULL OR TRIM(payment_reference) = '';
+
+      -- Seed fixed Per-Term ($150) & Annual ($400) pricing settings
+      INSERT INTO platform_settings (key, value, category, description) VALUES
+          ('term_price_usd', '150', 'billing', 'Fixed per-term subscription price per school'),
+          ('annual_price_usd', '400', 'billing', 'Fixed annual subscription price per school'),
+          ('term_duration_days', '120', 'billing', 'License duration in days for a per-term payment'),
+          ('annual_duration_days', '365', 'billing', 'License duration in days for an annual payment'),
+          ('currency_symbol', '$', 'billing', 'Currency symbol displayed on payment screens'),
+          ('payment_instructions', 'Pay via Bank Transfer / EcoCash / InnBucks using your School Reference Code, then upload your Proof of Payment below for instant activation.', 'billing', 'Payment instructions shown to schools on the registration and login payment gate')
+      ON CONFLICT (key) DO NOTHING;
+
+      -- =========================================================================
+      -- PAYMENT LEDGER, PLATFORM BROADCASTS & SUPPORT TICKETS
+      -- =========================================================================
+      CREATE TABLE IF NOT EXISTS payment_ledger (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          receipt_number VARCHAR(40) UNIQUE NOT NULL,
+          billing_cycle VARCHAR(20) NOT NULL DEFAULT 'term',
+          amount_usd NUMERIC(10, 2) NOT NULL DEFAULT 150.00,
+          duration_days INT NOT NULL DEFAULT 120,
+          payment_method VARCHAR(40) DEFAULT 'pop_bank_transfer',
+          payment_reference VARCHAR(60),
+          pop_file_url VARCHAR(255),
+          approved_by INT REFERENCES users(id) ON DELETE SET NULL,
+          notes TEXT,
+          paid_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_payment_ledger_org ON payment_ledger(organization_id, paid_at DESC);
+
+      CREATE TABLE IF NOT EXISTS platform_broadcasts (
+          id SERIAL PRIMARY KEY,
+          title VARCHAR(150) NOT NULL,
+          message TEXT NOT NULL,
+          target_audience VARCHAR(30) DEFAULT 'all',
+          priority VARCHAR(20) DEFAULT 'info',
+          is_active BOOLEAN DEFAULT TRUE,
+          expires_at TIMESTAMP,
+          created_by INT REFERENCES users(id) ON DELETE SET NULL,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_platform_broadcasts_active ON platform_broadcasts(is_active, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS support_tickets (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          user_id INT REFERENCES users(id) ON DELETE SET NULL,
+          reporter_name VARCHAR(120),
+          reporter_email VARCHAR(120),
+          subject VARCHAR(180) NOT NULL,
+          description TEXT NOT NULL,
+          category VARCHAR(40) DEFAULT 'general',
+          priority VARCHAR(20) DEFAULT 'normal',
+          status VARCHAR(20) DEFAULT 'open',
+          admin_reply TEXT,
+          resolved_by INT REFERENCES users(id) ON DELETE SET NULL,
+          resolved_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT NOW(),
+          updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_support_tickets_org ON support_tickets(organization_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status, created_at DESC);
+    `);
 
     console.log('Database schema patch applied successfully!');
   } catch (err) {

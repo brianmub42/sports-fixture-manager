@@ -150,6 +150,10 @@ conn.on('ready', () => {
         remote: '/var/www/sports-fixture-manager/client/src/components/Navigation.jsx'
       },
       {
+        local: path.join(projectRoot, 'client', 'src', 'components', 'ErrorBoundary.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/components/ErrorBoundary.jsx'
+      },
+      {
         local: path.join(projectRoot, 'client', 'src', 'components', 'CreateTournamentModal.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/components/CreateTournamentModal.jsx'
       },
@@ -165,8 +169,20 @@ conn.on('ready', () => {
         local: path.join(projectRoot, 'client', 'src', 'components', 'CustomReportBuilderModal.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/components/CustomReportBuilderModal.jsx'
       },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'components', 'FeedMediaCarousel.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/components/FeedMediaCarousel.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'components', 'ThemePillToggle.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/components/ThemePillToggle.jsx'
+      },
 
       // Client contexts
+      {
+        local: path.join(projectRoot, 'client', 'src', 'contexts', 'ThemeContext.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/contexts/ThemeContext.jsx'
+      },
       {
         local: path.join(projectRoot, 'client', 'src', 'contexts', 'AuthContext.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/contexts/AuthContext.jsx'
@@ -220,6 +236,10 @@ conn.on('ready', () => {
       {
         local: path.join(projectRoot, 'client', 'src', 'pages', 'TvMode.jsx'),
         remote: '/var/www/sports-fixture-manager/client/src/pages/TvMode.jsx'
+      },
+      {
+        local: path.join(projectRoot, 'client', 'src', 'pages', 'MediaManager.jsx'),
+        remote: '/var/www/sports-fixture-manager/client/src/pages/MediaManager.jsx'
       },
 
       // Client utils
@@ -324,11 +344,11 @@ conn.on('ready', () => {
     }
 
     function unpackAndRestart() {
-      console.log('Unpacking dist archive and restarting services...');
+      console.log('Unpacking dist archive directly into client/dist and restarting services...');
       const remoteCmd = `
         node /var/www/sports-fixture-manager/server/db-patch.js &&
-        cd /var/www/sports-fixture-manager/client &&
-        tar -xzf dist.tar.gz &&
+        mkdir -p /var/www/sports-fixture-manager/client/dist &&
+        tar -xzf /var/www/sports-fixture-manager/client/dist.tar.gz -C /var/www/sports-fixture-manager/client/dist &&
         pm2 restart kalife-backend &&
         pm2 status kalife-backend
       `.trim();
@@ -397,10 +417,10 @@ async function verifyLiveDeployment() {
     const res = await fetch('https://fixturegrid.co.zw');
     const html = await res.text();
     console.log('Public Web Response HTTP Status:', res.status);
-    
+
     const jsMatches = [...html.matchAll(/src="([^"]+\.js)"/g)].map(m => m[1]);
     console.log('Active JS bundles in index.html:', jsMatches);
-    
+
     if (jsMatches.length > 0) {
       const bundleUrl = jsMatches[0].startsWith('http') ? jsMatches[0] : `https://fixturegrid.co.zw${jsMatches[0]}`;
       console.log('Fetching live bundle from:', bundleUrl);
@@ -409,6 +429,7 @@ async function verifyLiveDeployment() {
       console.log('Bundle fetched length:', bText.length);
       console.log('Live bundle contains "Tournament Reports":', bText.includes('Tournament Reports') || bText.includes('Official Tournament Records'));
       console.log('Live bundle contains "Create Next Tournament":', bText.includes('Create Next Tournament') || bText.includes('CreateTournamentModal'));
+      console.log('Live bundle contains "Custom Reports & Saved Formats":', bText.includes('Custom Reports & Saved Formats') || bText.includes('CustomReportBuilderModal') || bText.includes('Create Custom Report Format'));
     }
     console.log('\n🎉 ALL UPDATES DEPLOYED & VERIFIED ON PRODUCTION!');
   } catch (err) {

@@ -8,6 +8,11 @@ export function getResolvedOrgSlug() {
     if (tvMatch && tvMatch[1] && tvMatch[1] !== 'display') {
       return decodeURIComponent(tvMatch[1]);
     }
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlSlug = urlParams.get('workspace');
+    if (urlSlug) {
+      return urlSlug.trim();
+    }
     if (typeof localStorage !== 'undefined') {
       return localStorage.getItem('organization_slug') || '';
     }
@@ -43,6 +48,7 @@ api.interceptors.request.use((config) => {
 });
 
 export const publicApi = {
+  getPricing: () => api.get('/public/pricing'),
   getEventInfo: (slug) => api.get(`/public/events/${slug}`),
   getFixtures: (slug, params) => api.get(`/public/events/${slug}/fixtures`, { params }),
   getStandings: (slug, params) => api.get(`/public/events/${slug}/standings`, { params }),
@@ -54,6 +60,10 @@ export const publicApi = {
   subscribePush: (data) => api.post('/public/push/subscribe', data),
   unsubscribePush: (data) => api.post('/public/push/unsubscribe', data),
   getPushStatus: (params) => api.get('/public/push/status', { params }),
+  getSpiritCheers: (slug) => api.get(`/public/events/${slug}/spirit-cheers`),
+  cheerSpirit: (slug, data) => api.post(`/public/events/${slug}/spirit-cheers`, data),
+  getSponsors: (slug) => api.get(`/public/events/${slug}/sponsors`),
+  trackSponsor: (slug, id, action) => api.post(`/public/events/${slug}/sponsors/${id}/track`, { action }),
 };
 
 export const fixturesApi = {
@@ -107,6 +117,15 @@ export const uploadApi = {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
   },
+  uploadPopPublic: (file, popUploadToken, billingCycle) => {
+    const formData = new FormData();
+    formData.append('pop', file);
+    formData.append('pop_upload_token', popUploadToken);
+    if (billingCycle) formData.append('billing_cycle', billingCycle);
+    return api.post('/upload/pop-public', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
+  },
   uploadSponsorLogo: (file) => {
     const formData = new FormData();
     formData.append('sponsorLogo', file);
@@ -129,6 +148,17 @@ export const uploadApi = {
       ...config
     });
   },
+  uploadFeedMediaBatch: (files, config = {}) => {
+    const formData = new FormData();
+    Array.from(files).forEach((file) => {
+      formData.append('media', file);
+    });
+    return api.post('/upload/feed-media-batch', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      ...config
+    });
+  },
+  trimVideo: (data) => api.post('/upload/trim-video', data),
 };
 
 export const generateApi = {
@@ -240,6 +270,53 @@ export const superadminApi = {
   // Audit Logs & System Health
   getAuditLogs: (params) => api.get('/superadmin/audit-logs', { params }),
   getSystemHealth: () => api.get('/superadmin/system/health'),
+
+  // School CRM, Health Scores, Onboarding & Season Rollover
+  getCrmOverview: () => api.get('/superadmin/crm/overview'),
+  getTenantCrm: (id) => api.get(`/superadmin/tenants/${id}/crm`),
+  updateTenantCrm: (id, data) => api.patch(`/superadmin/tenants/${id}/crm`, data),
+  addTenantContact: (id, data) => api.post(`/superadmin/tenants/${id}/contacts`, data),
+  deleteTenantContact: (id, contactId) => api.delete(`/superadmin/tenants/${id}/contacts/${contactId}`),
+  addTenantNote: (id, data) => api.post(`/superadmin/tenants/${id}/notes`, data),
+  deleteTenantNote: (id, noteId) => api.delete(`/superadmin/tenants/${id}/notes/${noteId}`),
+  rolloverTenantSeason: (id, data) => api.post(`/superadmin/tenants/${id}/rollover`, data),
+  setTenantArchiveMode: (id, archive_mode) => api.patch(`/superadmin/tenants/${id}/archive-mode`, { archive_mode }),
+
+  // Single-Use Activation Codes
+  getActivationCodes: () => api.get('/superadmin/activation-codes'),
+  createActivationCode: (data) => api.post('/superadmin/activation-codes', data),
+  revokeActivationCode: (id) => api.delete(`/superadmin/activation-codes/${id}`),
+
+  // Revenue Ledger, Bulk Actions, Blueprints, Broadcasts & Support Desk
+  getLedger: () => api.get('/superadmin/ledger'),
+  bulkTenantAction: (data) => api.post('/superadmin/tenants/bulk', data),
+  applyTenantBlueprint: (id, blueprint_id) => api.post(`/superadmin/tenants/${id}/apply-blueprint`, { blueprint_id }),
+  getBroadcasts: () => api.get('/superadmin/broadcasts'),
+  createBroadcast: (data) => api.post('/superadmin/broadcasts', data),
+  toggleBroadcast: (id, is_active) => api.patch(`/superadmin/broadcasts/${id}`, { is_active }),
+  deleteBroadcast: (id) => api.delete(`/superadmin/broadcasts/${id}`),
+  getTickets: () => api.get('/superadmin/tickets'),
+  updateTicket: (id, data) => api.patch(`/superadmin/tickets/${id}`, data),
+};
+
+export const supportApi = {
+  getBroadcasts: () => api.get('/support/broadcasts'),
+  getTickets: () => api.get('/support/tickets'),
+  createTicket: (data) => api.post('/support/tickets', data),
+  getReceipts: () => api.get('/support/receipts'),
+  getBlueprints: () => api.get('/support/blueprints'),
+  applyBlueprint: (blueprint_id) => api.post('/support/blueprints/apply', { blueprint_id }),
+};
+
+export const seasonsApi = {
+  getAll: () => api.get('/seasons'),
+  getById: (id) => api.get(`/seasons/${id}`),
+  rollover: (data) => api.post('/seasons/rollover', data),
+  setArchiveMode: (archive_mode) => api.patch('/seasons/archive-mode', { archive_mode }),
+  getRecords: (params) => api.get('/seasons/records/all', { params }),
+  createRecord: (data) => api.post('/seasons/records', data),
+  syncRecords: () => api.post('/seasons/records/sync'),
+  deleteRecord: (recordId) => api.delete(`/seasons/records/${recordId}`),
 };
 
 export const mediaApi = {

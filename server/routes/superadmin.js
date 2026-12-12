@@ -1,10 +1,15 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query } from '../db.js';
 import { authMiddleware, requireSuperadmin } from '../middleware/auth.js';
 import { checkBillingReminders } from '../lib/billing-scheduler.js';
 import { logSuperadminAction } from '../lib/audit-logger.js';
+import { computeSchoolHealth } from '../lib/school-health.js';
+import { archiveAndRolloverSeason, ensureCurrentSeason } from '../lib/season-service.js';
+import { getPlatformPricing } from '../lib/pricing-helper.js';
+import { applyBlueprintToOrg } from '../lib/blueprints.js';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'kalife-2026-secret-key-change-in-production';
@@ -70,10 +75,18 @@ router.get('/tenants', async (req, res) => {
         o.custom_domain,
         o.is_featured,
         o.maintenance_mode,
+        o.archive_mode,
+        o.is_demo,
+        o.billing_cycle,
+        o.payment_reference,
+        o.crm_stage,
+        o.school_type,
+        o.province_region,
         o.created_at,
         (SELECT COUNT(*)::int FROM teams t WHERE t.organization_id = o.id) AS teams_count,
         (SELECT COUNT(*)::int FROM sports s WHERE s.organization_id = o.id) AS sports_count,
-        (SELECT COUNT(*)::int FROM fixtures f WHERE f.organization_id = o.id) AS fixtures_count
+        (SELECT COUNT(*)::int FROM fixtures f WHERE f.organization_id = o.id AND COALESCE(f.is_archived, FALSE) = FALSE) AS fixtures_count,
+        (SELECT s2.name FROM seasons s2 WHERE s2.organization_id = o.id AND s2.is_current = TRUE ORDER BY s2.id DESC LIMIT 1) AS current_season_name
       FROM organizations o 
       ORDER BY o.created_at DESC
     `);
@@ -359,15 +372,44 @@ router.post('/tenants/:id/impersonate', async (req, res) => {
 router.post('/tenants/:id/approve', async (req, res) => {
   try {
     const orgId = req.params.id;
-    const { days } = req.body;
-    const extensionDays = days ? parseInt(days, 10) : 120;
+    const { days, billing_cycle } = req.body;
+    const pricing = await getPlatformPricing();
+
+    const orgRes = await query('SELECT name, billing_cycle, payment_reference, pop_file_url FROM organizations WHERE id = $1', [orgId]);
+    const effectiveCycle = billing_cycle || orgRes.rows[0]?.billing_cycle || 'term';
+    const defaultDays = effectiveCycle === 'annual' ? pricing.annual_duration_days : pricing.term_duration_days;
+    const extensionDays = days ? parseInt(days, 10) : defaultDays;
+    const amountUsd = effectiveCycle === 'annual' ? pricing.annual_price_usd : pricing.term_price_usd;
 
     await query(
       `UPDATE organizations 
        SET subscription_status = 'active', 
+           billing_cycle = $3,
+           crm_stage = CASE WHEN crm_stage IN ('lead', 'renewal_due', 'at_risk') THEN 'active_client' ELSE crm_stage END,
            term_expires_at = NOW() + ($1 * INTERVAL '1 day') 
        WHERE id = $2`,
-      [extensionDays, orgId]
+      [extensionDays, orgId, effectiveCycle]
+    );
+
+    // Log official receipt in payment_ledger
+    const receiptNo = `RCP-${new Date().getFullYear()}-${String(orgId).padStart(4, '0')}-${Date.now().toString().slice(-4)}`;
+    await query(
+      `INSERT INTO payment_ledger (
+        organization_id, receipt_number, billing_cycle, amount_usd, duration_days,
+        payment_method, payment_reference, pop_file_url, approved_by, notes
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        orgId,
+        receiptNo,
+        effectiveCycle,
+        amountUsd,
+        extensionDays,
+        orgRes.rows[0]?.pop_file_url ? 'pop_bank_transfer' : 'manual_superadmin',
+        orgRes.rows[0]?.payment_reference || `FG-${String(orgId).padStart(4, '0')}`,
+        orgRes.rows[0]?.pop_file_url || null,
+        req.user.id,
+        `Approved by ${req.user.name || req.user.email} for ${extensionDays} days`
+      ]
     );
 
     await logSuperadminAction({
@@ -375,11 +417,11 @@ router.post('/tenants/:id/approve', async (req, res) => {
       action: 'LICENSE_APPROVE',
       targetType: 'organization',
       targetId: orgId,
-      details: { extensionDays },
+      details: { extensionDays, billing_cycle: effectiveCycle, amountUsd, receiptNo },
       ipAddress: getClientIp(req)
     });
 
-    res.json({ success: true, message: `Workspace license approved for ${extensionDays} days` });
+    res.json({ success: true, receipt_number: receiptNo, message: `Workspace license approved for ${extensionDays} days (${effectiveCycle}) · Receipt ${receiptNo}` });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -499,9 +541,12 @@ router.delete('/tenants/:id', async (req, res) => {
       return res.status(400).json({ error: 'Cannot delete the primary system organization' });
     }
 
-    const orgRes = await query('SELECT name, slug FROM organizations WHERE id = $1', [orgId]);
+    const orgRes = await query('SELECT name, slug, is_demo FROM organizations WHERE id = $1', [orgId]);
     if (orgRes.rows.length === 0) {
       return res.status(404).json({ error: 'Workspace not found' });
+    }
+    if (orgRes.rows[0].is_demo || orgRes.rows[0].slug === 'demo-tournament') {
+      return res.status(400).json({ error: 'Cannot delete the designated permanent Demo Sandbox workspace' });
     }
 
     const orgName = orgRes.rows[0].name;
@@ -1083,6 +1128,616 @@ router.get('/system/health', async (req, res) => {
         heap_total: Math.round(memory.heapTotal / 1024 / 1024)
       }
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// 5. SCHOOL CRM, HEALTH SCORES, ONBOARDING & SEASON ROLLOVER
+// =========================================================================
+
+// GET /api/superadmin/crm/overview
+// Platform-wide School CRM & Health Score overview
+router.get('/crm/overview', async (req, res) => {
+  try {
+    const result = await query(`
+      SELECT
+        o.id, o.name, o.slug, o.event_title, o.creator_email,
+        o.subscription_status, o.term_expires_at, o.archive_mode,
+        o.crm_stage, o.school_type, o.province_region,
+        o.billing_contact_person, o.billing_contact_number, o.created_at,
+        (SELECT COUNT(*)::int FROM teams t WHERE t.organization_id = o.id) AS teams_count,
+        (SELECT COUNT(*)::int FROM sports s WHERE s.organization_id = o.id) AS sports_count,
+        (SELECT COUNT(*)::int FROM venues v WHERE v.organization_id = o.id) AS venues_count,
+        (SELECT COUNT(DISTINCT ou.user_id)::int FROM organization_users ou WHERE ou.organization_id = o.id) AS staff_count,
+        (SELECT COUNT(*)::int FROM fixtures f WHERE f.organization_id = o.id AND COALESCE(f.is_archived, FALSE) = FALSE) AS fixtures_count,
+        (SELECT COUNT(*)::int FROM fixtures f WHERE f.organization_id = o.id AND COALESCE(f.is_archived, FALSE) = FALSE AND f.status IN ('completed', 'finished')) AS completed_fixtures_count,
+        (SELECT COUNT(*)::int FROM athletics_events ae WHERE ae.organization_id = o.id AND COALESCE(ae.is_archived, FALSE) = FALSE) AS athletics_count,
+        (SELECT COUNT(*)::int FROM athletics_events ae WHERE ae.organization_id = o.id AND COALESCE(ae.is_archived, FALSE) = FALSE AND ae.status IN ('completed', 'finished')) AS completed_athletics_count,
+        (SELECT MAX(u.last_login_at) FROM users u JOIN organization_users ou ON ou.user_id = u.id WHERE ou.organization_id = o.id) AS last_user_login_at,
+        (SELECT MAX(f.submitted_at) FROM fixtures f WHERE f.organization_id = o.id) AS last_score_at,
+        (SELECT COUNT(*)::int FROM school_contacts sc WHERE sc.organization_id = o.id) AS contacts_count,
+        (SELECT COUNT(*)::int FROM school_crm_notes sn WHERE sn.organization_id = o.id) AS notes_count,
+        (SELECT COUNT(*)::int FROM seasons ss WHERE ss.organization_id = o.id) AS seasons_count,
+        (SELECT COUNT(*)::int FROM school_records sr WHERE sr.organization_id = o.id AND sr.is_active = TRUE) AS records_count,
+        (SELECT ss.name FROM seasons ss WHERE ss.organization_id = o.id AND ss.is_current = TRUE ORDER BY ss.id DESC LIMIT 1) AS current_season_name,
+        (SELECT MIN(sn.follow_up_date) FROM school_crm_notes sn WHERE sn.organization_id = o.id AND sn.follow_up_date >= CURRENT_DATE) AS next_follow_up
+      FROM organizations o
+      ORDER BY o.created_at DESC
+    `);
+
+    const schools = result.rows.map((row) => ({
+      ...row,
+      health: computeSchoolHealth(row)
+    }));
+
+    const total = schools.length;
+    const avgHealth = total > 0
+      ? Math.round(schools.reduce((acc, s) => acc + s.health.health_score, 0) / total)
+      : 0;
+    const avgOnboarding = total > 0
+      ? Math.round(schools.reduce((acc, s) => acc + s.health.onboarding.percent, 0) / total)
+      : 0;
+
+    const summary = {
+      total_schools: total,
+      avg_health_score: avgHealth,
+      avg_onboarding_percent: avgOnboarding,
+      healthy_count: schools.filter((s) => s.health.health_tier === 'healthy').length,
+      attention_count: schools.filter((s) => s.health.health_tier === 'attention').length,
+      at_risk_count: schools.filter((s) => s.health.health_tier === 'at_risk').length,
+      off_season_count: schools.filter((s) => s.health.health_tier === 'off_season').length,
+      renewing_30d_count: schools.filter((s) => ['critical_7d', 'upcoming_30d'].includes(s.health.renewal_urgency)).length,
+      expired_count: schools.filter((s) => s.health.renewal_urgency === 'expired').length
+    };
+
+    res.json({ summary, schools });
+  } catch (err) {
+    console.error('Error fetching CRM overview:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/superadmin/tenants/:id/crm
+// Detailed CRM profile (health, onboarding, contacts, notes, seasons) for one school
+router.get('/tenants/:id/crm', async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    await ensureCurrentSeason(orgId);
+
+    const [orgRes, contactsRes, notesRes, seasonsRes, recordsCountRes] = await Promise.all([
+      query(`
+        SELECT
+          o.*,
+          (SELECT COUNT(*)::int FROM teams t WHERE t.organization_id = o.id) AS teams_count,
+          (SELECT COUNT(*)::int FROM sports s WHERE s.organization_id = o.id) AS sports_count,
+          (SELECT COUNT(*)::int FROM venues v WHERE v.organization_id = o.id) AS venues_count,
+          (SELECT COUNT(DISTINCT ou.user_id)::int FROM organization_users ou WHERE ou.organization_id = o.id) AS staff_count,
+          (SELECT COUNT(*)::int FROM fixtures f WHERE f.organization_id = o.id AND COALESCE(f.is_archived, FALSE) = FALSE) AS fixtures_count,
+          (SELECT COUNT(*)::int FROM fixtures f WHERE f.organization_id = o.id AND COALESCE(f.is_archived, FALSE) = FALSE AND f.status IN ('completed', 'finished')) AS completed_fixtures_count,
+          (SELECT COUNT(*)::int FROM athletics_events ae WHERE ae.organization_id = o.id AND COALESCE(ae.is_archived, FALSE) = FALSE) AS athletics_count,
+          (SELECT COUNT(*)::int FROM athletics_events ae WHERE ae.organization_id = o.id AND COALESCE(ae.is_archived, FALSE) = FALSE AND ae.status IN ('completed', 'finished')) AS completed_athletics_count,
+          (SELECT MAX(u.last_login_at) FROM users u JOIN organization_users ou ON ou.user_id = u.id WHERE ou.organization_id = o.id) AS last_user_login_at,
+          (SELECT MAX(f.submitted_at) FROM fixtures f WHERE f.organization_id = o.id) AS last_score_at
+        FROM organizations o WHERE o.id = $1
+      `, [orgId]),
+      query('SELECT * FROM school_contacts WHERE organization_id = $1 ORDER BY is_primary DESC, created_at ASC', [orgId]),
+      query('SELECT * FROM school_crm_notes WHERE organization_id = $1 ORDER BY is_pinned DESC, created_at DESC', [orgId]),
+      query(`
+        SELECT s.*,
+          (SELECT COUNT(*)::int FROM fixtures f WHERE f.season_id = s.id) AS fixtures_count,
+          (SELECT COUNT(*)::int FROM athletics_events ae WHERE ae.season_id = s.id) AS athletics_count
+        FROM seasons s WHERE s.organization_id = $1
+        ORDER BY s.is_current DESC, s.year DESC, s.created_at DESC
+      `, [orgId]),
+      query('SELECT COUNT(*)::int AS count FROM school_records WHERE organization_id = $1 AND is_active = TRUE', [orgId])
+    ]);
+
+    if (orgRes.rows.length === 0) {
+      return res.status(404).json({ error: 'School workspace not found' });
+    }
+
+    const school = orgRes.rows[0];
+    res.json({
+      school,
+      health: computeSchoolHealth(school),
+      contacts: contactsRes.rows,
+      notes: notesRes.rows,
+      seasons: seasonsRes.rows,
+      records_count: recordsCountRes.rows[0]?.count || 0
+    });
+  } catch (err) {
+    console.error('Error fetching tenant CRM:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PATCH /api/superadmin/tenants/:id/crm
+// Update school CRM stage, school type, province/region, or archive mode
+router.patch('/tenants/:id/crm', async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    const { crm_stage, school_type, province_region, archive_mode } = req.body;
+
+    const updated = await query(
+      `UPDATE organizations
+       SET crm_stage = COALESCE($1, crm_stage),
+           school_type = COALESCE($2, school_type),
+           province_region = COALESCE($3, province_region),
+           archive_mode = COALESCE($4, archive_mode)
+       WHERE id = $5
+       RETURNING id, name, crm_stage, school_type, province_region, archive_mode`,
+      [crm_stage || null, school_type || null, province_region !== undefined ? province_region : null, archive_mode !== undefined ? Boolean(archive_mode) : null, orgId]
+    );
+
+    if (updated.rows.length === 0) {
+      return res.status(404).json({ error: 'Workspace not found' });
+    }
+
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: 'UPDATE_SCHOOL_CRM',
+      targetType: 'organization',
+      targetId: orgId,
+      details: req.body,
+      ipAddress: getClientIp(req)
+    });
+    res.json(updated.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/tenants/:id/contacts
+router.post('/tenants/:id/contacts', async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    const { name, role = 'Sports Director', email = '', phone = '', is_primary = false, notes = '' } = req.body;
+    if (!name || !name.trim()) {
+      return res.status(400).json({ error: 'Contact name is required' });
+    }
+
+    if (is_primary) {
+      await query('UPDATE school_contacts SET is_primary = FALSE WHERE organization_id = $1', [orgId]);
+    }
+
+    const inserted = await query(
+      `INSERT INTO school_contacts (organization_id, name, role, email, phone, is_primary, notes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [orgId, name.trim(), role.trim(), email.trim(), phone.trim(), Boolean(is_primary), notes.trim()]
+    );
+
+    res.status(201).json(inserted.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/superadmin/tenants/:id/contacts/:contactId
+router.delete('/tenants/:id/contacts/:contactId', async (req, res) => {
+  try {
+    await query('DELETE FROM school_contacts WHERE id = $1 AND organization_id = $2', [req.params.contactId, req.params.id]);
+    res.json({ message: 'Contact removed' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/tenants/:id/notes
+router.post('/tenants/:id/notes', async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    const { category = 'general', content, follow_up_date = null, is_pinned = false } = req.body;
+    if (!content || !content.trim()) {
+      return res.status(400).json({ error: 'Note content is required' });
+    }
+
+    const inserted = await query(
+      `INSERT INTO school_crm_notes (organization_id, author_id, author_name, category, content, follow_up_date, is_pinned)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [orgId, req.user.id, req.user.name || req.user.email, category, content.trim(), follow_up_date || null, Boolean(is_pinned)]
+    );
+
+    res.status(201).json(inserted.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/superadmin/tenants/:id/notes/:noteId
+router.delete('/tenants/:id/notes/:noteId', async (req, res) => {
+  try {
+    await query('DELETE FROM school_crm_notes WHERE id = $1 AND organization_id = $2', [req.params.noteId, req.params.id]);
+    res.json({ message: 'Note deleted' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/tenants/:id/rollover
+// Superadmin one-click Season Archive & Rollover for a school
+router.post('/tenants/:id/rollover', async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    const {
+      new_season_name,
+      new_year,
+      new_term = 'Term 1',
+      new_event_title,
+      extract_records = true,
+      record_champion = true,
+      notes = ''
+    } = req.body;
+
+    if (!new_season_name || !new_season_name.trim()) {
+      return res.status(400).json({ error: 'New season name is required' });
+    }
+
+    const result = await archiveAndRolloverSeason({
+      organizationId: orgId,
+      newSeasonName: new_season_name,
+      newYear: new_year,
+      newTerm: new_term,
+      newEventTitle: new_event_title,
+      extractRecords: extract_records,
+      recordChampion: record_champion,
+      notes,
+      userId: req.user.id
+    });
+
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: 'SEASON_ROLLOVER',
+      targetType: 'organization',
+      targetId: orgId,
+      details: { archived_season: result.archived_season.name, new_season: result.new_season.name, records_synced: result.records_synced },
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({
+      message: `School rolled over to "${result.new_season.name}" successfully!`,
+      ...result
+    });
+  } catch (err) {
+    console.error('Superadmin rollover error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PATCH /api/superadmin/tenants/:id/archive-mode
+// Toggle Off-Season Archive (Hibernation) Mode for any school
+router.patch('/tenants/:id/archive-mode', async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    const isArchived = Boolean(req.body.archive_mode);
+
+    await query(
+      `UPDATE organizations
+       SET archive_mode = $1,
+           crm_stage = CASE WHEN $1 = TRUE THEN 'off_season' WHEN crm_stage = 'off_season' THEN 'active_client' ELSE crm_stage END
+       WHERE id = $2`,
+      [isArchived, orgId]
+    );
+
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: isArchived ? 'ENABLE_ARCHIVE_MODE' : 'DISABLE_ARCHIVE_MODE',
+      targetType: 'organization',
+      targetId: orgId,
+      details: { archive_mode: isArchived },
+      ipAddress: getClientIp(req)
+    });
+    res.json({ archive_mode: isArchived });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// 6. SINGLE-USE ACTIVATION CODES (PRE-PAID INSTANT ONBOARDING)
+// =========================================================================
+
+// GET /api/superadmin/activation-codes
+router.get('/activation-codes', async (req, res) => {
+  try {
+    const result = await query(`
+      SELECT ac.*,
+             u.name AS created_by_name,
+             o.name AS redeemed_school_name,
+             o.slug AS redeemed_school_slug
+      FROM activation_codes ac
+      LEFT JOIN users u ON ac.created_by = u.id
+      LEFT JOIN organizations o ON ac.redeemed_by_org_id = o.id
+      ORDER BY ac.created_at DESC
+      LIMIT 100
+    `);
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/activation-codes
+router.post('/activation-codes', async (req, res) => {
+  try {
+    const { billing_cycle = 'term', school_hint = '', expires_in_days = 30 } = req.body;
+    const cycle = billing_cycle === 'annual' ? 'annual' : 'term';
+    const pricing = await getPlatformPricing();
+
+    const durationDays = cycle === 'annual' ? pricing.annual_duration_days : pricing.term_duration_days;
+    const amountUsd = cycle === 'annual' ? pricing.annual_price_usd : pricing.term_price_usd;
+    const prefix = cycle === 'annual' ? 'FG-ANN' : 'FG-TERM';
+    const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const code = `${prefix}-${rand}`;
+
+    const inserted = await query(
+      `INSERT INTO activation_codes (code, billing_cycle, duration_days, amount_usd, school_hint, created_by, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW() + ($7 * INTERVAL '1 day'))
+       RETURNING *`,
+      [code, cycle, durationDays, amountUsd, String(school_hint || '').trim(), req.user.id, Number(expires_in_days) || 30]
+    );
+
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: 'CREATE_ACTIVATION_CODE',
+      targetType: 'activation_code',
+      targetId: inserted.rows[0].id,
+      details: { code, billing_cycle: cycle, durationDays, amountUsd, school_hint },
+      ipAddress: getClientIp(req)
+    });
+
+    res.status(201).json(inserted.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/superadmin/activation-codes/:id (Revoke unused code)
+router.delete('/activation-codes/:id', async (req, res) => {
+  try {
+    const updated = await query(
+      `UPDATE activation_codes SET is_revoked = TRUE
+       WHERE id = $1 AND redeemed_by_org_id IS NULL
+       RETURNING id, code`,
+      [req.params.id]
+    );
+    if (updated.rows.length === 0) {
+      return res.status(400).json({ error: 'Code not found or already redeemed' });
+    }
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: 'REVOKE_ACTIVATION_CODE',
+      targetType: 'activation_code',
+      targetId: req.params.id,
+      details: { code: updated.rows[0].code },
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, id: updated.rows[0].id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// 7. REVENUE LEDGER, BULK ACTIONS, BLUEPRINTS, BROADCASTS & SUPPORT TICKETS
+// =========================================================================
+
+// GET /api/superadmin/ledger
+router.get('/ledger', async (req, res) => {
+  try {
+    const pricing = await getPlatformPricing();
+    const [entriesRes, pendingRes] = await Promise.all([
+      query(`
+        SELECT pl.*, o.name AS school_name, o.slug AS school_slug, u.name AS approved_by_name
+        FROM payment_ledger pl
+        JOIN organizations o ON pl.organization_id = o.id
+        LEFT JOIN users u ON pl.approved_by = u.id
+        ORDER BY pl.paid_at DESC
+        LIMIT 200
+      `),
+      query(`
+        SELECT billing_cycle, COUNT(*)::int AS count
+        FROM organizations
+        WHERE subscription_status IN ('pending_payment', 'pending_verification') AND COALESCE(is_demo, FALSE) = FALSE
+        GROUP BY billing_cycle
+      `)
+    ]);
+
+    const entries = entriesRes.rows;
+    const totalRevenue = entries.reduce((sum, e) => sum + Number(e.amount_usd || 0), 0);
+    const termCount = entries.filter((e) => e.billing_cycle === 'term').length;
+    const annualCount = entries.filter((e) => e.billing_cycle === 'annual').length;
+
+    let pendingPipelineValue = 0;
+    for (const r of pendingRes.rows) {
+      pendingPipelineValue += Number(r.count) * (r.billing_cycle === 'annual' ? pricing.annual_price_usd : pricing.term_price_usd);
+    }
+
+    res.json({
+      summary: {
+        total_revenue_usd: totalRevenue,
+        total_payments: entries.length,
+        term_payments: termCount,
+        annual_payments: annualCount,
+        pending_pipeline_usd: pendingPipelineValue,
+        currency_symbol: pricing.currency_symbol
+      },
+      entries
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/tenants/bulk
+router.post('/tenants/bulk', async (req, res) => {
+  try {
+    const { tenant_ids = [], action, days = 30 } = req.body;
+    const ids = (Array.isArray(tenant_ids) ? tenant_ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'Select at least one school workspace.' });
+    }
+
+    let affected = 0;
+    if (action === 'enable_archive_mode') {
+      const r = await query(
+        `UPDATE organizations SET archive_mode = TRUE, crm_stage = 'off_season'
+         WHERE id = ANY($1::int[]) AND COALESCE(is_demo, FALSE) = FALSE`,
+        [ids]
+      );
+      affected = r.rowCount;
+    } else if (action === 'disable_archive_mode') {
+      const r = await query(
+        `UPDATE organizations SET archive_mode = FALSE,
+           crm_stage = CASE WHEN crm_stage = 'off_season' THEN 'active_client' ELSE crm_stage END
+         WHERE id = ANY($1::int[])`,
+        [ids]
+      );
+      affected = r.rowCount;
+    } else if (action === 'extend_days') {
+      const extDays = Math.max(1, parseInt(days, 10) || 30);
+      const r = await query(
+        `UPDATE organizations
+         SET subscription_status = 'active',
+             term_expires_at = GREATEST(COALESCE(term_expires_at, NOW()), NOW()) + ($1 * INTERVAL '1 day')
+         WHERE id = ANY($2::int[]) AND COALESCE(is_demo, FALSE) = FALSE`,
+        [extDays, ids]
+      );
+      affected = r.rowCount;
+    } else {
+      return res.status(400).json({ error: `Unsupported bulk action: ${action}` });
+    }
+
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: `BULK_${String(action).toUpperCase()}`,
+      targetType: 'organization',
+      targetId: ids.join(','),
+      details: { tenant_ids: ids, action, days, affected },
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true, affected, message: `Bulk action "${action}" applied to ${affected} school(s).` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/tenants/:id/apply-blueprint
+router.post('/tenants/:id/apply-blueprint', async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    const { blueprint_id } = req.body;
+    const summary = await applyBlueprintToOrg(orgId, blueprint_id);
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: 'APPLY_BLUEPRINT',
+      targetType: 'organization',
+      targetId: orgId,
+      details: summary,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, ...summary });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// GET /api/superadmin/broadcasts
+router.get('/broadcasts', async (req, res) => {
+  try {
+    const result = await query(`
+      SELECT pb.*, u.name AS created_by_name
+      FROM platform_broadcasts pb
+      LEFT JOIN users u ON pb.created_by = u.id
+      ORDER BY pb.created_at DESC
+      LIMIT 50
+    `);
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/broadcasts
+router.post('/broadcasts', async (req, res) => {
+  try {
+    const { title, message, target_audience = 'all', priority = 'info', expires_at = null } = req.body;
+    if (!title || !title.trim() || !message || !message.trim()) {
+      return res.status(400).json({ error: 'Broadcast title and message are required.' });
+    }
+    const inserted = await query(
+      `INSERT INTO platform_broadcasts (title, message, target_audience, priority, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [title.trim(), message.trim(), target_audience, priority, expires_at || null, req.user.id]
+    );
+    res.status(201).json(inserted.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PATCH /api/superadmin/broadcasts/:id
+router.patch('/broadcasts/:id', async (req, res) => {
+  try {
+    const { is_active } = req.body;
+    const updated = await query(
+      'UPDATE platform_broadcasts SET is_active = $1 WHERE id = $2 RETURNING *',
+      [Boolean(is_active), req.params.id]
+    );
+    res.json(updated.rows[0] || {});
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/superadmin/broadcasts/:id
+router.delete('/broadcasts/:id', async (req, res) => {
+  try {
+    await query('DELETE FROM platform_broadcasts WHERE id = $1', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/superadmin/tickets
+router.get('/tickets', async (req, res) => {
+  try {
+    const result = await query(`
+      SELECT st.*, o.name AS school_name, o.slug AS school_slug
+      FROM support_tickets st
+      JOIN organizations o ON st.organization_id = o.id
+      ORDER BY
+        CASE st.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
+        st.created_at DESC
+      LIMIT 100
+    `);
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PATCH /api/superadmin/tickets/:id
+router.patch('/tickets/:id', async (req, res) => {
+  try {
+    const { status, admin_reply } = req.body;
+    const isResolved = status === 'resolved';
+    const updated = await query(
+      `UPDATE support_tickets
+       SET status = COALESCE($1, status),
+           admin_reply = COALESCE($2, admin_reply),
+           resolved_by = CASE WHEN $3 THEN $4 ELSE resolved_by END,
+           resolved_at = CASE WHEN $3 THEN NOW() ELSE resolved_at END,
+           updated_at = NOW()
+       WHERE id = $5
+       RETURNING *`,
+      [status || null, admin_reply !== undefined ? admin_reply : null, isResolved, req.user.id, req.params.id]
+    );
+    if (updated.rows.length === 0) return res.status(404).json({ error: 'Ticket not found' });
+    res.json(updated.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

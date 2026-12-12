@@ -37,6 +37,11 @@ export class ErrorBoundary extends React.Component {
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 The application encountered an unexpected issue while rendering.
               </p>
+              {this.state.error && (
+                <p className="text-[11px] font-mono text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 p-2 rounded-lg mt-2 text-left overflow-x-auto">
+                  {this.state.error.message || String(this.state.error)}
+                </p>
+              )}
             </div>
             <div className="flex flex-col sm:flex-row gap-3 pt-2">
               <button

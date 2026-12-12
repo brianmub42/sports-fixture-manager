@@ -159,6 +159,12 @@ export function OrganizationProvider({ children }) {
     }
 
     const res = await createOrgMutation.mutateAsync(payload);
+
+    // If workspace requires payment confirmation before login, do NOT store any session token or redirect
+    if (res?.requires_payment) {
+      return res;
+    }
+
     const newOrg = res.organization || res;
     const token = res.token;
 
@@ -170,7 +176,7 @@ export function OrganizationProvider({ children }) {
       setCurrentOrgSlug(newOrg.slug);
     }
 
-    // Immediately enter dashboard as authenticated administrator
+    // Immediately enter dashboard as authenticated administrator (e.g. redeemed via prepaid Activation Code)
     window.location.href = `/?workspace=${newOrg.slug}`;
     return res;
   };

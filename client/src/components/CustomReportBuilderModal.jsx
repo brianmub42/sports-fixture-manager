@@ -1,10 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X, Check, ChevronRight, ChevronLeft, ArrowUp, ArrowDown,
   FileText, Sliders, Eye, Download, Save, Layers,
   Table, Star, Sparkles, AlertCircle, RefreshCw, CheckCircle2
 } from 'lucide-react';
-import { REPORT_DOMAINS, generateCustomReportPDF, generateCustomReportCSV } from '../utils/customReportEngine.js';
+import {
+  REPORT_DOMAINS,
+  generateCustomReportPDF,
+  generateCustomReportCSV,
+  buildCustomReportRowsFromLocalData,
+  parseCategoryMetaClient
+} from '../utils/customReportEngine.js';
 import { reportsApi } from '../api.js';
 
 export default function CustomReportBuilderModal({
@@ -14,7 +20,8 @@ export default function CustomReportBuilderModal({
   initialTemplate = null,
   sports = [],
   teams = [],
-  settings = {}
+  settings = {},
+  localData = {}
 }) {
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
@@ -54,6 +61,18 @@ export default function CustomReportBuilderModal({
   // Current domain metadata
   const currentDomain = REPORT_DOMAINS.find(d => d.id === dataSource) || REPORT_DOMAINS[0];
 
+  // Dynamically extract available age divisions from active tournament events + standard divisions
+  const availableAgeDivisions = useMemo(() => {
+    const set = new Set(['U9', 'U10', 'U11', 'U12', 'U13', 'U14', 'U15', 'U16', 'U17', 'U19', 'All Ages', 'Open']);
+    (localData?.athleticsEvents || []).forEach(ev => {
+      if (ev.category) {
+        const { ageCategory } = parseCategoryMetaClient(ev.category);
+        if (ageCategory) set.add(ageCategory);
+      }
+    });
+    return Array.from(set);
+  }, [localData?.athleticsEvents]);
+
   // Initialize or reset form
   useEffect(() => {
     if (initialTemplate) {
@@ -66,7 +85,8 @@ export default function CustomReportBuilderModal({
 
       const cfg = initialTemplate.config || {};
       setDensity(cfg.density || 'standard');
-      setTitle(cfg.title || initialTemplate.name || '');
+      const validCfgTitle = (cfg.title && cfg.title.trim().length > 1) ? cfg.title.trim() : '';
+      setTitle(validCfgTitle || initialTemplate.name || '');
       setSubtitle(cfg.subtitle || initialTemplate.description || '');
       setShowSignatureBlock(Boolean(cfg.showSignatureBlock));
       setSignatureLabel(cfg.signatureLabel || 'Authorized Official Signature & Stamp');
@@ -168,7 +188,7 @@ export default function CustomReportBuilderModal({
     setColumns(newCols);
   };
 
-  // Fetch Preview Data
+  // Fetch Preview Data (with automatic local fallback)
   const fetchPreviewData = async () => {
     setPreviewLoading(true);
     setPreviewError(null);
@@ -178,24 +198,47 @@ export default function CustomReportBuilderModal({
         filters,
         columns,
         groupBy,
-        limit: 100
+        limit: 500
       });
-      setPreviewRows(res.data?.rows || []);
-      setPreviewTotal(res.data?.totalCount || 0);
+      let fetchedRows = res.data?.rows || [];
+      if (fetchedRows.length === 0) {
+        fetchedRows = buildCustomReportRowsFromLocalData({
+          dataSource,
+          filters,
+          columns,
+          groupBy,
+          ...localData
+        });
+      }
+      setPreviewRows(fetchedRows);
+      setPreviewTotal(fetchedRows.length);
+      return fetchedRows;
     } catch (err) {
-      console.error('Failed to load report preview:', err);
-      setPreviewError(err.response?.data?.error || err.message || 'Failed to fetch live preview data');
+      console.error('Failed to load report preview, falling back to local data:', err);
+      const fallbackRows = buildCustomReportRowsFromLocalData({
+        dataSource,
+        filters,
+        columns,
+        groupBy,
+        ...localData
+      });
+      setPreviewRows(fallbackRows);
+      setPreviewTotal(fallbackRows.length);
+      if (fallbackRows.length === 0) {
+        setPreviewError(err.response?.data?.error || err.message || 'Failed to fetch live preview data');
+      }
+      return fallbackRows;
     } finally {
       setPreviewLoading(false);
     }
   };
 
-  // Auto-fetch preview when entering step 4 or when switching to preview tab
+  // Auto-fetch preview whenever modal is open and query parameters change
   useEffect(() => {
-    if (isOpen && (step === 3 || step === 4)) {
+    if (isOpen) {
       fetchPreviewData();
     }
-  }, [step, dataSource, filters, groupBy]);
+  }, [isOpen, step, dataSource, filters, groupBy, columns.length]);
 
   // Save Template Handler
   const handleSave = async () => {
@@ -207,6 +250,7 @@ export default function CustomReportBuilderModal({
 
     setSaving(true);
     try {
+      const resolvedTitle = (title && title.trim().length > 1) ? title.trim() : name.trim();
       const payload = {
         name: name.trim(),
         description: description.trim() || null,
@@ -216,7 +260,7 @@ export default function CustomReportBuilderModal({
         page_size: 'a4',
         is_favorite: isFavorite,
         config: {
-          title: title.trim() || name.trim(),
+          title: resolvedTitle,
           subtitle: subtitle.trim() || description.trim(),
           orientation,
           density,
@@ -246,13 +290,18 @@ export default function CustomReportBuilderModal({
   };
 
   // Export Sample PDF
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
+    let rowsToExport = previewRows;
+    if (!rowsToExport || rowsToExport.length === 0) {
+      rowsToExport = await fetchPreviewData();
+    }
+    const resolvedTitle = (title && title.trim().length > 1) ? title.trim() : (name.trim() || 'Official Custom Report');
     const templateObj = {
       name: name || 'Custom Report',
       description,
       orientation,
       config: {
-        title: title || name || 'Official Custom Report',
+        title: resolvedTitle,
         subtitle: subtitle || description || '',
         orientation,
         density,
@@ -264,19 +313,24 @@ export default function CustomReportBuilderModal({
         filters
       }
     };
-    generateCustomReportPDF(templateObj, previewRows, {
+    generateCustomReportPDF(templateObj, rowsToExport, {
       eventTitle: settings?.event_title || 'Official Tournament Grid',
       orgName: settings?.org_name || ''
     });
   };
 
   // Export Sample CSV
-  const handleExportCSV = () => {
+  const handleExportCSV = async () => {
+    let rowsToExport = previewRows;
+    if (!rowsToExport || rowsToExport.length === 0) {
+      rowsToExport = await fetchPreviewData();
+    }
+    const resolvedTitle = (title && title.trim().length > 1) ? title.trim() : (name.trim() || 'Custom Report');
     const templateObj = {
       name: name || 'Custom Report',
-      config: { title: title || name, columns }
+      config: { title: resolvedTitle, columns }
     };
-    generateCustomReportCSV(templateObj, previewRows);
+    generateCustomReportCSV(templateObj, rowsToExport);
   };
 
   if (!isOpen) return null;
@@ -327,10 +381,10 @@ export default function CustomReportBuilderModal({
                 key={s.num}
                 onClick={() => setStep(s.num)}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium transition-all ${isActive
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : isDone
-                      ? 'text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700/50'
-                      : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : isDone
+                    ? 'text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700/50'
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
                   }`}
               >
                 {isDone ? <Check className="w-3.5 h-3.5 text-blue-500" /> : <Icon className="w-3.5 h-3.5" />}
@@ -358,8 +412,8 @@ export default function CustomReportBuilderModal({
                         key={domain.id}
                         onClick={() => handleDomainChange(domain.id)}
                         className={`p-4 rounded-xl border-2 cursor-pointer transition-all ${isSelected
-                            ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-md'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-800/40'
+                          ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-md'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-800/40'
                           }`}
                       >
                         <div className="flex items-start justify-between">
@@ -404,7 +458,7 @@ export default function CustomReportBuilderModal({
                       value={name}
                       onChange={(e) => {
                         setName(e.target.value);
-                        if (!title) setTitle(e.target.value);
+                        setTitle(e.target.value);
                       }}
                       placeholder="e.g. 50m Freestyle Heat Recording Sheet"
                       className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
@@ -515,8 +569,8 @@ export default function CustomReportBuilderModal({
                             key={align}
                             onClick={() => updateColumnProp(index, 'align', align)}
                             className={`px-2 py-1 text-[11px] font-semibold rounded capitalize ${col.align === align
-                                ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs'
-                                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                              ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs'
+                              : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
                               }`}
                           >
                             {align}
@@ -549,8 +603,8 @@ export default function CustomReportBuilderModal({
                         key={colDef.key}
                         onClick={() => toggleColumn(colDef)}
                         className={`text-xs px-3 py-1.5 rounded-lg border font-medium flex items-center gap-1.5 transition-all ${isSelected
-                            ? 'bg-blue-50 border-blue-400 text-blue-700 dark:bg-blue-950/40 dark:border-blue-600 dark:text-blue-300'
-                            : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                          ? 'bg-blue-50 border-blue-400 text-blue-700 dark:bg-blue-950/40 dark:border-blue-600 dark:text-blue-300'
+                          : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-400'
                           }`}
                       >
                         {isSelected ? <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> : <span className="text-slate-400">+</span>}
@@ -700,12 +754,11 @@ export default function CustomReportBuilderModal({
                       className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg outline-none"
                     >
                       <option value="all">All Age Divisions</option>
-                      <option value="U14">Under 14</option>
-                      <option value="U15">Under 15</option>
-                      <option value="U16">Under 16</option>
-                      <option value="U17">Under 17</option>
-                      <option value="U19">Under 19 (Open)</option>
-                      <option value="Open">Open</option>
+                      {availableAgeDivisions.map((div) => (
+                        <option key={div} value={div}>
+                          {div}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -732,8 +785,8 @@ export default function CustomReportBuilderModal({
                           type="button"
                           onClick={() => setOrientation('portrait')}
                           className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${orientation === 'portrait'
-                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                             }`}
                         >
                           <FileText className="w-3.5 h-3.5" />
@@ -743,8 +796,8 @@ export default function CustomReportBuilderModal({
                           type="button"
                           onClick={() => setOrientation('landscape')}
                           className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${orientation === 'landscape'
-                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                             }`}
                         >
                           <FileText className="w-3.5 h-3.5 rotate-90" />
@@ -764,8 +817,8 @@ export default function CustomReportBuilderModal({
                             type="button"
                             onClick={() => setDensity(d)}
                             className={`px-2 py-1.5 rounded-lg border text-xs font-semibold capitalize ${density === d
-                                ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                               }`}
                           >
                             {d}

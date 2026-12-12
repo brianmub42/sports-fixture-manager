@@ -781,6 +781,83 @@ export default function Standings({
         </div>
       )}
 
+      {/* Points & Rank Table (No Medals) */}
+      {!isLoading && Array.isArray(standings) && standings.length > 0 && (() => {
+        const pointsRanked = [...standings].sort(
+          (a, b) =>
+            Number(b?.points ?? b?.total ?? 0) - Number(a?.points ?? a?.total ?? 0) ||
+            String(a?.name || '').localeCompare(String(b?.name || ''))
+        );
+        return (
+          <div className="k-card mt-6">
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100 dark:border-gray-800">
+              <span className="text-sm font-semibold text-gray-600 dark:text-gray-400 flex items-center gap-2">
+                <Trophy size={15} className="text-purple-500" />
+                {sport} — Points &amp; Rank Table
+              </span>
+              <span className="text-[11px] font-medium text-gray-400">
+                Ranked strictly by total points
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-gray-200 dark:border-gray-800 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                    <th className="py-2.5 px-3 text-center w-16">Rank</th>
+                    <th className="py-2.5 px-3">Team</th>
+                    {isPlacement && (
+                      <th className="py-2.5 px-3 text-center">Events</th>
+                    )}
+                    <th className="py-2.5 px-3 text-right">Points</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-gray-800/60">
+                  {pointsRanked.map((team, idx) => {
+                    if (!team) return null;
+                    const pts = Number(team.points ?? team.total ?? 0);
+                    const evts = Number(team.events_entered ?? team.played ?? 0);
+                    return (
+                      <tr
+                        key={team.id || team.code || idx}
+                        className="hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
+                      >
+                        <td className="py-2.5 px-3 text-center">
+                          <span
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
+                              idx === 0
+                                ? 'bg-yellow-400 text-yellow-900 shadow-xs'
+                                : idx === 1
+                                  ? 'bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-100'
+                                  : idx === 2
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
+                            }`}
+                          >
+                            {idx + 1}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <TeamPill code={team.code} name={team.name} color={team.color} />
+                        </td>
+                        {isPlacement && (
+                          <td className="py-2.5 px-3 text-center font-medium text-gray-700 dark:text-gray-300 font-mono">
+                            {evts}
+                          </td>
+                        )}
+                        <td className="py-2.5 px-3 text-right font-bold text-gray-900 dark:text-gray-100 font-mono">
+                          {pts}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
+
       <ScoringFormatsModal
         isOpen={isFormatModalOpen}
         onClose={() => setIsFormatModalOpen(false)}

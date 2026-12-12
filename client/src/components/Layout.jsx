@@ -8,9 +8,10 @@ import { useSettings } from '../hooks/useFixtures.js';
 import { useLiveUpdates } from '../hooks/useLiveUpdates.js';
 import { useOrganization } from '../contexts/OrganizationContext.jsx';
 import { useAuth } from '../contexts/AuthContext.jsx';
-import { LogOut, Key, UserCheck, Settings as SettingsIcon, QrCode, ShieldCheck } from 'lucide-react';
+import { LogOut, Key, UserCheck, Settings as SettingsIcon, QrCode, ShieldCheck, LifeBuoy } from 'lucide-react';
 import SpectatorQrModal from './SpectatorQrModal.jsx';
 import TournamentSwitcher from './TournamentSwitcher.jsx';
+import { PlatformBroadcastBanners, SupportDeskModal } from './SupportAndBroadcastBar.jsx';
 
 export default function Layout() {
   const { data: settings } = useSettings();
@@ -19,6 +20,7 @@ export default function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [showQrModal, setShowQrModal] = React.useState(false);
+  const [showSupportModal, setShowSupportModal] = React.useState(false);
 
   // Enable global real-time updates for all pages within the layout
   useLiveUpdates();
@@ -87,6 +89,16 @@ export default function Layout() {
                   <span>Settings</span>
                 </button>
               )}
+              {user.role !== 'superadmin' && (
+                <button
+                  onClick={() => setShowSupportModal(true)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-indigo-200 dark:border-indigo-900/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors cursor-pointer"
+                  title="Report an Issue / Platform Support"
+                >
+                  <LifeBuoy className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Support</span>
+                </button>
+              )}
               <button 
                 onClick={logout} 
                 className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-950/30 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors cursor-pointer"
@@ -105,23 +117,27 @@ export default function Layout() {
             </button>
           )}
 
-          <button 
-            onClick={() => setShowQrModal(true)}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors cursor-pointer shadow-sm"
-            title="Spectator Web App QR Code & Shareable Poster"
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Spectator QR</span>
-          </button>
+          {user?.role !== 'media_manager' && (
+            <>
+              <button 
+                onClick={() => setShowQrModal(true)}
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors cursor-pointer shadow-sm"
+                title="Spectator Web App QR Code & Shareable Poster"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Spectator QR</span>
+              </button>
 
-          <button 
-            onClick={clearOrg} 
-            className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-gray-200 dark:border-gray-800 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
-            title="Switch Workspace"
-          >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Switch Workspace</span>
-          </button>
+              <button 
+                onClick={clearOrg} 
+                className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-gray-200 dark:border-gray-800 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
+                title="Switch Workspace"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Switch Workspace</span>
+              </button>
+            </>
+          )}
           <ThemeToggle />
           <div className="flex items-center gap-2 text-xs font-medium text-green-600 bg-green-50 dark:bg-green-900/20 px-3 py-1.5 rounded-full">
             <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
@@ -158,6 +174,10 @@ export default function Layout() {
       )}
 
       <Navigation />
+
+      <PlatformBroadcastBanners />
+
+      <SupportDeskModal isOpen={showSupportModal} onClose={() => setShowSupportModal(false)} />
 
       {user?.role === 'admin' && isBillingLow && (
         <div className="mb-4 p-3.5 bg-rose-500/10 border border-rose-500/30 text-rose-800 dark:text-rose-400 rounded-xl flex items-center justify-between gap-4 flex-wrap mt-4 shadow-sm animate-pulse">

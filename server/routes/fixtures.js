@@ -58,7 +58,7 @@ router.get('/', async (req, res) => {
         JOIN teams b ON f.team_b_id = b.id
         JOIN venues v ON f.venue_id = v.id
         JOIN sports s ON f.sport_id = s.id
-        WHERE f.organization_id = $1
+        WHERE f.organization_id = $1 AND COALESCE(f.is_archived, FALSE) = FALSE
       `;
       let fIdx = idx;
       let fParams = [...params];
@@ -145,7 +145,7 @@ router.get('/', async (req, res) => {
         FROM athletics_events ae
         LEFT JOIN venues v ON ae.venue_id = v.id
         JOIN sports s ON ae.sport_id = s.id
-        WHERE ae.organization_id = $1
+        WHERE ae.organization_id = $1 AND COALESCE(ae.is_archived, FALSE) = FALSE
       `;
       let aIdx = idx;
       let aParams = [...params];

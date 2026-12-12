@@ -23,7 +23,7 @@ router.get('/events', async (req, res) => {
       FROM athletics_events ae
       JOIN sports s ON ae.sport_id = s.id
       LEFT JOIN venues v ON ae.venue_id = v.id
-      WHERE ae.organization_id = $1
+      WHERE ae.organization_id = $1 AND COALESCE(ae.is_archived, FALSE) = FALSE
       ORDER BY ae.scheduled_at ASC
     `, [req.orgId]);
 

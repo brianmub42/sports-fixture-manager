@@ -2,11 +2,14 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useOrganization } from '../contexts/OrganizationContext.jsx';
 import { useAuth } from '../contexts/AuthContext.jsx';
+import { publicApi, uploadApi } from '../api.js';
+import { downloadProFormaInvoicePdf } from '../utils/bursarAndSeasonPdf.js';
 import { 
   Building2, Plus, ArrowRight, Loader2, Trophy, Globe, 
   Calendar, Award, Activity, BarChart3, CheckCircle2, 
   ShieldCheck, ArrowDownRight, Zap, Search, X, Eye, EyeOff,
-  Lock, User, Mail, ChevronDown, ChevronUp, Sparkles, Filter
+  Lock, User, Mail, ChevronDown, ChevronUp, Sparkles, Filter,
+  CreditCard, Upload, KeyRound, Phone
 } from 'lucide-react';
 import ThemeToggle from '../components/ThemeToggle.jsx';
 
@@ -55,11 +58,34 @@ export default function SelectOrganization() {
   const [newEventTitle, setNewEventTitle] = useState('');
   const [adminName, setAdminName] = useState('');
   const [creatorEmail, setCreatorEmail] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [billingCycle, setBillingCycle] = useState('term');
+  const [activationCode, setActivationCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  // Live pricing & post-registration payment confirmation state
+  const [pricing, setPricing] = useState({
+    term_price_usd: 150,
+    annual_price_usd: 400,
+    term_duration_days: 120,
+    annual_duration_days: 365,
+    currency_symbol: '$',
+    payment_instructions: 'Pay via Bank Transfer / EcoCash / InnBucks using your School Reference Code, then upload your Proof of Payment below for activation.'
+  });
+  const [pendingPaymentInfo, setPendingPaymentInfo] = useState(null);
+  const [popFile, setPopFile] = useState(null);
+  const [popUploading, setPopUploading] = useState(false);
+  const [popUploadedMessage, setPopUploadedMessage] = useState('');
+
+  useEffect(() => {
+    publicApi.getPricing().then((r) => {
+      if (r.data) setPricing((prev) => ({ ...prev, ...r.data }));
+    }).catch(() => {});
+  }, []);
 
   const workspaceSectionRef = useRef(null);
 
@@ -90,16 +116,45 @@ export default function SelectOrganization() {
     setIsSubmitting(true);
     setError('');
     try {
-      await createOrg({
+      const res = await createOrg({
         name: newOrgName.trim(),
         event_title: newEventTitle.trim(),
         creator_email: creatorEmail.trim(),
         admin_name: adminName.trim(),
+        contact_phone: contactPhone.trim(),
+        billing_cycle: billingCycle,
+        activation_code: activationCode.trim(),
         password: password
       });
+      if (res?.requires_payment) {
+        setPendingPaymentInfo(res);
+        setPopUploadedMessage('');
+        setPopFile(null);
+      }
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to create workspace. Try again.');
+      setError(err.response?.data?.error || 'Failed to register school. Try again.');
+    } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handlePendingPopUpload = async (e) => {
+    e.preventDefault();
+    if (!popFile || !pendingPaymentInfo?.pop_upload_token) return;
+    setPopUploading(true);
+    setError('');
+    try {
+      const res = await uploadApi.uploadPopPublic(
+        popFile,
+        pendingPaymentInfo.pop_upload_token,
+        pendingPaymentInfo.organization?.billing_cycle || billingCycle
+      );
+      setPopUploadedMessage(res.data?.message || 'Proof of Payment received! Your school account will unlock as soon as payment is confirmed.');
+      setPopFile(null);
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to upload Proof of Payment. Please try again.');
+    } finally {
+      setPopUploading(false);
     }
   };
 
@@ -677,12 +732,172 @@ export default function SelectOrganization() {
                       <div className="p-3 rounded-xl bg-slate-100/70 dark:bg-slate-950/80 border border-slate-200/70 dark:border-slate-800/70 text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-2">
                         <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                         <span>
-                          <strong>Atomic Setup:</strong> Your workspace and administrator login are created simultaneously in one secure transaction.
+                          <strong>Paid Activation Policy:</strong> Accounts unlock immediately upon payment confirmation (or instantly with a pre-paid Activation Code).
                         </span>
                       </div>
                     </div>
 
                   </div>
+
+                  {/* Billing Cycle Selection ($150/Term or $400/Year) + Optional Pre-Paid Activation Code */}
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setBillingCycle('term')}
+                        className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                          billingCycle === 'term'
+                            ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 ring-2 ring-blue-500/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-black uppercase tracking-wider text-blue-600 dark:text-blue-400">Per Term</span>
+                          {billingCycle === 'term' && <CheckCircle2 className="w-4 h-4 text-blue-600" />}
+                        </div>
+                        <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+                          {pricing.currency_symbol}{pricing.term_price_usd}
+                          <span className="text-xs font-semibold text-slate-500"> / term</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">{pricing.term_duration_days} days full school access</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBillingCycle('annual')}
+                        className={`p-4 rounded-2xl border text-left transition-all cursor-pointer relative ${
+                          billingCycle === 'annual'
+                            ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 ring-2 ring-emerald-500/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40'
+                        }`}
+                      >
+                        <span className="absolute -top-2.5 right-3 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-600 text-white shadow">
+                          Save {pricing.currency_symbol}{(pricing.term_price_usd * 3) - pricing.annual_price_usd}
+                        </span>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Annual</span>
+                          {billingCycle === 'annual' && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+                        </div>
+                        <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+                          {pricing.currency_symbol}{pricing.annual_price_usd}
+                          <span className="text-xs font-semibold text-slate-500"> / year</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">{pricing.annual_duration_days} days · All 3 terms covered</div>
+                      </button>
+
+                      <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-col justify-between space-y-2">
+                        <div>
+                          <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1">
+                            <KeyRound className="w-3.5 h-3.5 text-purple-500" />
+                            Have a Pre-Paid Activation Code?
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. FG-TERM-8K4P (optional)"
+                            value={activationCode}
+                            onChange={(e) => setActivationCode(e.target.value.toUpperCase())}
+                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 dark:text-white uppercase"
+                          />
+                        </div>
+                        <div className="relative">
+                          <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            placeholder="Phone / WhatsApp (optional)"
+                            value={contactPhone}
+                            onChange={(e) => setContactPhone(e.target.value)}
+                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Post-Registration Payment Summary & Inline POP Upload */}
+                  {pendingPaymentInfo && (
+                    <div className="p-5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/30 border-2 border-emerald-400/60 dark:border-emerald-700 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4" /> School Registered — Awaiting Payment Confirmation
+                          </div>
+                          <h4 className="text-lg font-black text-slate-900 dark:text-white mt-0.5">
+                            {pendingPaymentInfo.organization?.name}
+                          </h4>
+                        </div>
+                        <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-right">
+                          <div className="text-[10px] uppercase font-bold text-slate-400">Payment Reference</div>
+                          <div className="font-mono text-sm font-black text-emerald-700 dark:text-emerald-300">
+                            {pendingPaymentInfo.organization?.payment_reference}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-white/80 dark:bg-slate-900/70 rounded-xl p-3.5 border border-emerald-200 dark:border-emerald-800/50">
+                        <div>
+                          <span className="text-slate-500">Selected Plan:</span>{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {pendingPaymentInfo.organization?.billing_cycle === 'annual' ? 'Annual (365 days)' : 'Per Term (120 days)'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Amount Due:</span>{' '}
+                          <strong className="text-emerald-700 dark:text-emerald-300">
+                            {pricing.currency_symbol}{pendingPaymentInfo.amount_due}
+                          </strong>
+                        </div>
+                        <div className="sm:col-span-2 text-slate-600 dark:text-slate-300">
+                          <strong>Instructions:</strong> {pendingPaymentInfo.pricing?.payment_instructions || pricing.payment_instructions}
+                        </div>
+                        <div className="sm:col-span-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadProFormaInvoicePdf({
+                                schoolName: pendingPaymentInfo.organization?.name,
+                                reference: pendingPaymentInfo.organization?.payment_reference,
+                                billingCycle: pendingPaymentInfo.organization?.billing_cycle || billingCycle,
+                                amount: pendingPaymentInfo.amount_due,
+                                currencySymbol: pricing.currency_symbol,
+                                durationDays: (pendingPaymentInfo.organization?.billing_cycle || billingCycle) === 'annual' ? pricing.annual_duration_days : pricing.term_duration_days,
+                                paymentInstructions: pendingPaymentInfo.pricing?.payment_instructions || pricing.payment_instructions,
+                                supportEmail: pricing.support_email
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold text-[11px] hover:opacity-90 cursor-pointer"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            <span>Download Bursar Pro-Forma Invoice (PDF)</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {popUploadedMessage ? (
+                        <div className="p-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{popUploadedMessage}</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                          <input
+                            type="file"
+                            accept="image/*,.pdf"
+                            onChange={(e) => setPopFile(e.target.files?.[0] || null)}
+                            className="flex-1 text-xs text-slate-700 dark:text-slate-200 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={handlePendingPopUpload}
+                            disabled={!popFile || popUploading}
+                            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            {popUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                            <span>{popUploading ? 'Uploading...' : 'Upload Proof of Payment'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Submit Action */}
                   <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
@@ -693,11 +908,15 @@ export default function SelectOrganization() {
                     >
                       {isSubmitting ? (
                         <>
-                          <Loader2 className="w-5 h-5 animate-spin" /> Creating Workspace &amp; Administrator Account...
+                          <Loader2 className="w-5 h-5 animate-spin" /> Registering School Account...
+                        </>
+                      ) : activationCode.trim() ? (
+                        <>
+                          Activate School Instantly with Code <ArrowRight className="w-5 h-5" />
                         </>
                       ) : (
                         <>
-                          Create Workspace &amp; Launch Dashboard <ArrowRight className="w-5 h-5" />
+                          Register School ({pricing.currency_symbol}{billingCycle === 'annual' ? pricing.annual_price_usd : pricing.term_price_usd} {billingCycle === 'annual' ? '/ Year' : '/ Term'}) <ArrowRight className="w-5 h-5" />
                         </>
                       )}
                     </button>

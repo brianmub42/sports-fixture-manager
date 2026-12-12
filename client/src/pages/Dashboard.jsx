@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useFixtures, useSettings } from '../hooks/useFixtures.js';
 import { useLogStandings } from '../hooks/useStandings.js';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import SportTag from '../components/SportTag.jsx';
 import TeamPill from '../components/TeamPill.jsx';
 import { Maximize2, Play, Pause, ChevronLeft, ChevronRight, X, Sparkles, Share2, QrCode } from 'lucide-react';
 import { useOrganization } from '../contexts/OrganizationContext.jsx';
+import { useAuth } from '../contexts/AuthContext.jsx';
 import SpectatorQrModal from '../components/SpectatorQrModal.jsx';
 
 function getCurrentPhaseInfo(fixtures) {
@@ -80,7 +81,7 @@ function getCurrentPhaseInfo(fixtures) {
   // Calculate total time range for this phase
   const times = phaseFixtures.map(f => new Date(f.scheduled_at).getTime());
   const minTime = new Date(Math.min(...times));
-  
+
   // Find max end time based on duration
   const endTimes = phaseFixtures.map(f => {
     const start = new Date(f.scheduled_at).getTime();
@@ -110,7 +111,7 @@ function getCurrentPhaseInfo(fixtures) {
     }, {})
   ));
   const playsSimultaneously = maxMatchesAtOnce >= Math.floor(teamsInPhase.length / 2);
-  const teamsText = playsSimultaneously 
+  const teamsText = playsSimultaneously
     ? `All ${teamsInPhase.length} teams play simultaneously`
     : `${teamsInPhase.length} teams participating`;
 
@@ -139,6 +140,15 @@ const slides = [
 
 export default function Dashboard() {
   const { activeOrg } = useOrganization();
+  const { user } = useAuth();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (user?.role === 'media_manager') {
+      navigate('/media', { replace: true });
+    }
+  }, [user, navigate]);
+
   const [copiedWatchLink, setCopiedWatchLink] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const { data: fixtures, isLoading } = useFixtures();
@@ -208,7 +218,7 @@ export default function Dashboard() {
       <div className="fixed inset-0 bg-slate-950 text-white z-50 flex flex-col p-8 overflow-hidden select-none font-sans">
         {/* Progress Bar Timer */}
         {isPlaying && (
-          <div 
+          <div
             key={currentSlideIndex}
             className="absolute top-0 left-0 h-1 bg-blue-500 origin-left animate-projector-timer w-full"
             style={{ '--timer-duration': `${slideDuration}s` }}
@@ -247,7 +257,7 @@ export default function Dashboard() {
             </div>
 
             {/* Previous slide */}
-            <button 
+            <button
               onClick={() => setCurrentSlideIndex(prev => (prev - 1 + slides.length) % slides.length)}
               className="p-1.5 hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-white cursor-pointer"
               title="Previous Slide (Left Arrow)"
@@ -256,7 +266,7 @@ export default function Dashboard() {
             </button>
 
             {/* Play/Pause */}
-            <button 
+            <button
               onClick={() => setIsPlaying(prev => !prev)}
               className="p-1.5 hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-white cursor-pointer"
               title={isPlaying ? "Pause Slideshow (Spacebar)" : "Start Slideshow (Spacebar)"}
@@ -265,7 +275,7 @@ export default function Dashboard() {
             </button>
 
             {/* Next slide */}
-            <button 
+            <button
               onClick={() => setCurrentSlideIndex(prev => (prev + 1) % slides.length)}
               className="p-1.5 hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-white cursor-pointer"
               title="Next Slide (Right Arrow)"
@@ -274,7 +284,7 @@ export default function Dashboard() {
             </button>
 
             {/* Exit Projector Mode */}
-            <button 
+            <button
               onClick={() => setIsProjectorMode(false)}
               className="p-1.5 hover:bg-red-500/20 rounded-lg transition-colors text-slate-400 hover:text-red-400 cursor-pointer border border-transparent hover:border-red-500/30"
               title="Exit Fullscreen (ESC)"

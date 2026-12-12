@@ -21,6 +21,13 @@ CREATE TABLE IF NOT EXISTS organizations (
     custom_domain VARCHAR(100),
     is_featured BOOLEAN DEFAULT FALSE,
     maintenance_mode BOOLEAN DEFAULT FALSE,
+    archive_mode BOOLEAN DEFAULT FALSE,
+    is_demo BOOLEAN DEFAULT FALSE,
+    billing_cycle VARCHAR(20) DEFAULT 'term',
+    payment_reference VARCHAR(40),
+    crm_stage VARCHAR(30) DEFAULT 'active_client',
+    school_type VARCHAR(40) DEFAULT 'high_school',
+    province_region VARCHAR(80),
     created_at TIMESTAMP DEFAULT NOW()
 );
 
@@ -198,6 +205,13 @@ CREATE TABLE IF NOT EXISTS tv_adverts (
     display_type VARCHAR(30) DEFAULT 'both',
     is_active BOOLEAN DEFAULT TRUE,
     sort_order INT DEFAULT 0,
+    sponsor_tier VARCHAR(30) DEFAULT 'partner',
+    voucher_title VARCHAR(150),
+    voucher_description VARCHAR(255),
+    cta_label VARCHAR(80),
+    impressions_count INT DEFAULT 0,
+    clicks_count INT DEFAULT 0,
+    claims_count INT DEFAULT 0,
     created_at TIMESTAMP DEFAULT NOW()
 );
 
@@ -261,11 +275,14 @@ CREATE TABLE IF NOT EXISTS spectator_feed_posts (
     story_title VARCHAR(50),
     reactions JSONB DEFAULT '{"fire": 0, "clap": 0, "cheer": 0, "trophy": 0}'::jsonb,
     shares_count INT DEFAULT 0,
+    created_by_user_id INT REFERENCES users(id) ON DELETE SET NULL,
+    created_by_email VARCHAR(100),
     created_at TIMESTAMP DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_feed_org_created ON spectator_feed_posts(organization_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_feed_org_story ON spectator_feed_posts(organization_id, is_story_highlight);
+CREATE INDEX IF NOT EXISTS idx_feed_created_by ON spectator_feed_posts(created_by_user_id);
 
 -- Superadmin Global Platform Settings Key-Value Store
 CREATE TABLE IF NOT EXISTS platform_settings (
@@ -293,6 +310,17 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON superadmin_audit_logs(creat
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON superadmin_audit_logs(action);
 
 -- Custom Report Templates for User-Defined Reports
+CREATE TABLE IF NOT EXISTS spectator_spirit_cheers (
+  id SERIAL PRIMARY KEY,
+  organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+  team_identifier VARCHAR(100) NOT NULL,
+  team_name VARCHAR(150),
+  cheer_count INTEGER DEFAULT 0,
+  updated_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(organization_id, team_identifier)
+);
+CREATE INDEX IF NOT EXISTS idx_spirit_cheers_org ON spectator_spirit_cheers(organization_id);
+
 CREATE TABLE IF NOT EXISTS report_templates (
     id SERIAL PRIMARY KEY,
     organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -311,5 +339,161 @@ CREATE TABLE IF NOT EXISTS report_templates (
 
 CREATE INDEX IF NOT EXISTS idx_report_templates_org ON report_templates(organization_id);
 CREATE INDEX IF NOT EXISTS idx_report_templates_fav ON report_templates(organization_id, is_favorite);
+
+-- =========================================================================
+-- SEASONS, ARCHIVING & SCHOOL RECORDS (Hall of Fame)
+-- =========================================================================
+
+CREATE TABLE IF NOT EXISTS seasons (
+    id SERIAL PRIMARY KEY,
+    organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name VARCHAR(120) NOT NULL,
+    year INT DEFAULT EXTRACT(YEAR FROM NOW())::int,
+    term VARCHAR(40) DEFAULT 'Term 1',
+    status VARCHAR(20) DEFAULT 'active', -- active, archived, upcoming
+    is_current BOOLEAN DEFAULT FALSE,
+    start_date DATE,
+    end_date DATE,
+    archived_at TIMESTAMP,
+    archived_by INT REFERENCES users(id) ON DELETE SET NULL,
+    summary_snapshot JSONB DEFAULT '{}'::jsonb,
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(organization_id);
+CREATE INDEX IF NOT EXISTS idx_seasons_org_current ON seasons(organization_id, is_current);
+
+CREATE TABLE IF NOT EXISTS school_records (
+    id SERIAL PRIMARY KEY,
+    organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+    sport_name VARCHAR(80) NOT NULL,
+    event_name VARCHAR(120) NOT NULL,
+    category VARCHAR(60) DEFAULT 'Open',
+    record_type VARCHAR(30) DEFAULT 'time', -- time, distance, points, championship
+    record_value VARCHAR(60) NOT NULL,
+    numeric_value NUMERIC(12, 3),
+    holder_name VARCHAR(150) NOT NULL,
+    team_name VARCHAR(100),
+    team_code VARCHAR(20),
+    achieved_at DATE DEFAULT CURRENT_DATE,
+    season_name VARCHAR(120),
+    is_active BOOLEAN DEFAULT TRUE,
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_school_records_org ON school_records(organization_id);
+CREATE INDEX IF NOT EXISTS idx_school_records_active ON school_records(organization_id, is_active);
+
+-- =========================================================================
+-- SCHOOL CRM: CONTACTS & INTERNAL NOTES
+-- =========================================================================
+
+CREATE TABLE IF NOT EXISTS school_contacts (
+    id SERIAL PRIMARY KEY,
+    organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name VARCHAR(120) NOT NULL,
+    role VARCHAR(60) DEFAULT 'Sports Director',
+    email VARCHAR(120),
+    phone VARCHAR(40),
+    is_primary BOOLEAN DEFAULT FALSE,
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_school_contacts_org ON school_contacts(organization_id);
+
+CREATE TABLE IF NOT EXISTS school_crm_notes (
+    id SERIAL PRIMARY KEY,
+    organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    author_id INT REFERENCES users(id) ON DELETE SET NULL,
+    author_name VARCHAR(100),
+    category VARCHAR(30) DEFAULT 'general', -- general, renewal, support, onboarding, billing
+    content TEXT NOT NULL,
+    follow_up_date DATE,
+    is_pinned BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_school_crm_notes_org ON school_crm_notes(organization_id, created_at DESC);
+
+-- =========================================================================
+-- PAID-ONLY ACTIVATION CODES & SINGLE DEMO SANDBOX
+-- =========================================================================
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_single_demo_org
+    ON organizations(is_demo) WHERE is_demo = TRUE;
+
+CREATE TABLE IF NOT EXISTS activation_codes (
+    id SERIAL PRIMARY KEY,
+    code VARCHAR(32) UNIQUE NOT NULL,
+    billing_cycle VARCHAR(20) NOT NULL DEFAULT 'term', -- term, annual
+    duration_days INT NOT NULL DEFAULT 120,
+    amount_usd NUMERIC(10, 2) NOT NULL DEFAULT 150.00,
+    school_hint VARCHAR(150),
+    created_by INT REFERENCES users(id) ON DELETE SET NULL,
+    redeemed_by_org_id INT REFERENCES organizations(id) ON DELETE SET NULL,
+    redeemed_at TIMESTAMP,
+    expires_at TIMESTAMP,
+    is_revoked BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_activation_codes_code ON activation_codes(code);
+
+-- =========================================================================
+-- PAYMENT LEDGER, PLATFORM BROADCASTS & SUPPORT TICKETS
+-- =========================================================================
+
+CREATE TABLE IF NOT EXISTS payment_ledger (
+    id SERIAL PRIMARY KEY,
+    organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    receipt_number VARCHAR(40) UNIQUE NOT NULL,
+    billing_cycle VARCHAR(20) NOT NULL DEFAULT 'term', -- term, annual
+    amount_usd NUMERIC(10, 2) NOT NULL DEFAULT 150.00,
+    duration_days INT NOT NULL DEFAULT 120,
+    payment_method VARCHAR(40) DEFAULT 'pop_bank_transfer', -- pop_bank_transfer, activation_code, manual_superadmin
+    payment_reference VARCHAR(60),
+    pop_file_url VARCHAR(255),
+    approved_by INT REFERENCES users(id) ON DELETE SET NULL,
+    notes TEXT,
+    paid_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_payment_ledger_org ON payment_ledger(organization_id, paid_at DESC);
+
+CREATE TABLE IF NOT EXISTS platform_broadcasts (
+    id SERIAL PRIMARY KEY,
+    title VARCHAR(150) NOT NULL,
+    message TEXT NOT NULL,
+    target_audience VARCHAR(30) DEFAULT 'all', -- all, active, expiring_30d, off_season, pending_payment
+    priority VARCHAR(20) DEFAULT 'info', -- info, warning, urgent
+    is_active BOOLEAN DEFAULT TRUE,
+    expires_at TIMESTAMP,
+    created_by INT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_platform_broadcasts_active ON platform_broadcasts(is_active, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS support_tickets (
+    id SERIAL PRIMARY KEY,
+    organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    user_id INT REFERENCES users(id) ON DELETE SET NULL,
+    reporter_name VARCHAR(120),
+    reporter_email VARCHAR(120),
+    subject VARCHAR(180) NOT NULL,
+    description TEXT NOT NULL,
+    category VARCHAR(40) DEFAULT 'general', -- general, scoring, fixtures, billing, technical
+    priority VARCHAR(20) DEFAULT 'normal', -- low, normal, high, urgent
+    status VARCHAR(20) DEFAULT 'open', -- open, in_progress, resolved
+    admin_reply TEXT,
+    resolved_by INT REFERENCES users(id) ON DELETE SET NULL,
+    resolved_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_support_tickets_org ON support_tickets(organization_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status, created_at DESC);
 
 

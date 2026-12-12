@@ -7,10 +7,12 @@ import ThemeToggle from '../components/ThemeToggle.jsx';
 import { 
   ShieldCheck, Building2, Users, Settings, Activity, RefreshCw, 
   ExternalLink, LogOut, UserCheck, ArrowRight, CheckCircle2, 
-  AlertTriangle, Lock, Layers, Zap
+  AlertTriangle, Lock, Layers, Zap, HeartPulse, DollarSign
 } from 'lucide-react';
 
 import WorkspacesTab from '../components/superadmin/WorkspacesTab.jsx';
+import SchoolCrmTab from '../components/superadmin/SchoolCrmTab.jsx';
+import OperationsTab from '../components/superadmin/OperationsTab.jsx';
 import UsersTab from '../components/superadmin/UsersTab.jsx';
 import PlatformSettingsTab from '../components/superadmin/PlatformSettingsTab.jsx';
 import AuditHealthTab from '../components/superadmin/AuditHealthTab.jsx';
@@ -101,6 +103,22 @@ export default function SuperadminDashboard() {
       count: totalCount,
       color: 'blue',
       badge: pendingCount > 0 ? `${pendingCount} Pending POP` : null
+    },
+    {
+      id: 'crm',
+      label: 'School CRM & Seasons',
+      subtitle: 'Health scores, onboarding, contacts, notes & rollovers',
+      icon: HeartPulse,
+      color: 'indigo',
+      badge: 'Retention & Seasons'
+    },
+    {
+      id: 'operations',
+      label: 'Revenue, Broadcasts & Support',
+      subtitle: 'Payment ledger, PDF receipts, notices & support queue',
+      icon: DollarSign,
+      color: 'emerald',
+      badge: 'Ops & Billing'
     },
     {
       id: 'users',
@@ -225,7 +243,7 @@ export default function SuperadminDashboard() {
 
         {/* Prominent Superadmin Command Menus Navigation */}
         <section aria-label="Superadmin Command Menus">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {tabs.map(tab => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -345,6 +363,14 @@ export default function SuperadminDashboard() {
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm min-h-[500px]">
           {activeTab === 'workspaces' && (
             <WorkspacesTab tenants={tenants} isLoading={isLoading} />
+          )}
+
+          {activeTab === 'crm' && (
+            <SchoolCrmTab />
+          )}
+
+          {activeTab === 'operations' && (
+            <OperationsTab />
           )}
 
           {activeTab === 'users' && (

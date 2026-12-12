@@ -28,7 +28,7 @@ router.get('/events', async (req, res) => {
     const eventsRes = await query(`
       SELECT id, name, category, status 
       FROM athletics_events 
-      WHERE sport_id = $1 AND organization_id = $2 AND status = 'completed'
+      WHERE sport_id = $1 AND organization_id = $2 AND status = 'completed' AND COALESCE(is_archived, FALSE) = FALSE
       ORDER BY name ASC
     `, [sportRow.id, req.orgId]);
 
@@ -293,7 +293,7 @@ router.get('/', async (req, res) => {
       const fixturesRes = await query(`
         SELECT id, team_a_id, team_b_id, score_a, score_b, score_details, status, winner_id, updated_at 
         FROM fixtures 
-        WHERE sport_id = $1 AND organization_id = $2 AND status IN ('completed', 'draw')
+        WHERE sport_id = $1 AND organization_id = $2 AND status IN ('completed', 'draw') AND COALESCE(is_archived, FALSE) = FALSE
       `, [sportRow.id, req.orgId]);
 
       const currentStandings = calculateStandings({

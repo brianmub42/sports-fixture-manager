@@ -271,6 +271,57 @@ function computeDistancePlacements(lanes, pointsAllocation) {
   return processed.map(l => validMap.get(l.originalIndex) || l);
 }
 
+// Compute live placements for Manual mode:
+// Assigns 1st, 2nd, 3rd... to OK competitors in order, respecting ties (dead heats).
+// Competitors marked DSQ, FS, DNF, DNS, FOUL, NM receive placement null and 0 points.
+function computeManualPlacements(placements, pointsAllocation) {
+  let okCount = 0;
+  let currentRank = 1;
+
+  const result = (placements || []).map((p, idx) => {
+    const status = p.status || 'OK';
+    const isOk = status === 'OK';
+    let placement = null;
+    let points = 0;
+    let tied = false;
+
+    if (p.teamId && isOk) {
+      okCount++;
+      // Check if user toggled tied with previous assigned OK competitor
+      if (p.tied && okCount > 1) {
+        placement = currentRank;
+        tied = true;
+      } else {
+        currentRank = okCount;
+        placement = currentRank;
+      }
+
+      if (pointsAllocation && placement != null) {
+        const pts = pointsAllocation[placement] ?? pointsAllocation[String(placement)] ?? 0;
+        points = Number(pts);
+      }
+    }
+
+    return {
+      ...p,
+      originalIndex: idx,
+      status,
+      placement,
+      points,
+      tied
+    };
+  });
+
+  // Mark previous row as tied too if next row is tied with it
+  for (let i = 0; i < result.length - 1; i++) {
+    if (result[i + 1]?.tied && result[i]?.placement === result[i + 1]?.placement) {
+      result[i].tied = true;
+    }
+  }
+
+  return result;
+}
+
 function DistanceInput({ value = '', onChange, disabled, placeholder = '0.00' }) {
   return (
     <div className="relative flex items-center">
@@ -517,6 +568,19 @@ export default function AthleticsPage() {
     setLanes(prev => prev.filter((_, i) => i !== idxToRemove).map((l, i) => ({ ...l, laneNumber: i + 1 })));
   };
 
+  // Handle Placement Row Management in Manual Mode
+  const handleAddPlacement = () => {
+    setPlacements(prev => [
+      ...prev,
+      { teamId: '', athleteName: '', notes: '', timeSec: '', distanceM: '', status: 'OK', tied: false }
+    ]);
+  };
+
+  const handleRemovePlacement = (idxToRemove) => {
+    if (placements.length <= 2) return;
+    setPlacements(prev => prev.filter((_, i) => i !== idxToRemove));
+  };
+
   // Handle Result Modal Open
   const openResultModal = (event) => {
     setSelectedEventForResults(event);
@@ -524,12 +588,14 @@ export default function AthleticsPage() {
 
     // 1. Prepare Manual placements array
     const totalPositions = teams?.length || 6;
-    const newPlacements = Array(totalPositions).fill(null).map(() => ({
+    let newPlacements = Array(totalPositions).fill(null).map(() => ({
       teamId: '',
       athleteName: '',
       notes: '',
       timeSec: '',
-      distanceM: ''
+      distanceM: '',
+      status: 'OK',
+      tied: false
     }));
 
     // 2. Prepare By Time / By Distance lanes array with participating teams
@@ -559,18 +625,36 @@ export default function AthleticsPage() {
     let hasDistanceResults = false;
 
     if (event.results && event.results.length > 0) {
+      // Manual mode pre-population: sort placed competitors first, then unplaced/special status
+      const sortedResults = [...event.results].sort((a, b) => {
+        const placeA = a.placement != null ? Number(a.placement) : 999;
+        const placeB = b.placement != null ? Number(b.placement) : 999;
+        return placeA - placeB;
+      });
+
+      newPlacements = sortedResults.map(r => ({
+        teamId: r.team_id ? r.team_id.toString() : '',
+        athleteName: r.athlete_name || '',
+        notes: r.notes || '',
+        timeSec: r.time_ms ? (r.time_ms / 1000).toString() : '',
+        distanceM: r.distance_m != null ? String(r.distance_m) : '',
+        status: r.status || 'OK',
+        tied: !!r.tied
+      }));
+
+      while (newPlacements.length < totalPositions) {
+        newPlacements.push({
+          teamId: '',
+          athleteName: '',
+          notes: '',
+          timeSec: '',
+          distanceM: '',
+          status: 'OK',
+          tied: false
+        });
+      }
+
       event.results.forEach(r => {
-        // Manual mode pre-population
-        const index = r.placement ? r.placement - 1 : -1;
-        if (index >= 0 && index < totalPositions) {
-          newPlacements[index] = {
-            teamId: r.team_id.toString(),
-            athleteName: r.athlete_name || '',
-            notes: r.notes || '',
-            timeSec: r.time_ms ? (r.time_ms / 1000).toString() : '',
-            distanceM: r.distance_m != null ? String(r.distance_m) : ''
-          };
-        }
         if (r.time_ms) {
           hasTimeResults = true;
         }
@@ -728,47 +812,52 @@ export default function AthleticsPage() {
     }
 
     // Manual Mode
-    if (!placements[0] || !placements[0].teamId) {
-      alert('1st place must be assigned to log results.');
+    const assignedPlacements = placements.filter(p => p.teamId);
+    if (assignedPlacements.length === 0) {
+      alert('Please assign at least one team to save results.');
       return;
     }
 
-    // Multi-position team scoring allowed: cumulative points and medals are credited to the team
+    const computedManual = computeManualPlacements(placements, activePointsAllocation);
+    const validEntries = computedManual.filter(p => p.teamId);
 
+    // Verify at least one competitor has an OK status to determine 1st place
+    const hasLegalFirst = validEntries.some(p => (p.status === 'OK' || !p.status) && p.placement === 1);
+    if (!hasLegalFirst) {
+      alert('At least one competitor must have an OK status to determine 1st place.');
+      return;
+    }
+
+    // Verify points allocation is configured in settings for all placed competitors
     const unconfiguredPlacements = [];
-    placements.forEach((p, idx) => {
-      if (p.teamId) {
-        const placement = idx + 1;
+    validEntries.forEach(p => {
+      if ((p.status === 'OK' || !p.status) && p.placement) {
         const ptsAllocation = activePointsAllocation;
-        if (!ptsAllocation || (ptsAllocation[placement] === undefined && ptsAllocation[String(placement)] === undefined)) {
-          unconfiguredPlacements.push(placement);
+        if (!ptsAllocation || (ptsAllocation[p.placement] === undefined && ptsAllocation[String(p.placement)] === undefined)) {
+          unconfiguredPlacements.push(p.placement);
         }
       }
     });
 
     if (unconfiguredPlacements.length > 0) {
-      alert(`Point allocation for Position(s) ${unconfiguredPlacements.join(', ')} is not configured in Settings (${scaleLabel}). Please ask the administrator to configure points for all positions before saving results.`);
+      alert(`Point allocation for Position(s) ${[...new Set(unconfiguredPlacements)].join(', ')} is not configured in Settings (${scaleLabel}). Please ask the administrator to configure points for all positions before saving results.`);
       return;
     }
 
-    const resultsPayload = placements
-      .map((p, idx) => {
-        if (!p.teamId) return null;
-        const place = idx + 1;
-        const pts = activePointsAllocation?.[place] ?? activePointsAllocation?.[String(place)] ?? 0;
-        return {
-          teamId: parseInt(p.teamId, 10),
-          athleteName: (p.athleteName || '').trim() || null,
-          notes: (p.notes || '').trim() || null,
-          placement: place,
-          points: Number(pts),
-          timeMs: (!isField && p.timeSec) ? Math.round(parseFloat(p.timeSec) * 1000) : null,
-          distanceM: (isField && p.distanceM) ? parseFloat(p.distanceM) : null,
-          tied: false,
-          status: 'OK'
-        };
-      })
-      .filter(r => r !== null);
+    const resultsPayload = validEntries.map(p => {
+      const isOk = p.status === 'OK' || !p.status;
+      return {
+        teamId: parseInt(p.teamId, 10),
+        athleteName: (p.athleteName || '').trim() || null,
+        notes: (p.notes || '').trim() || null,
+        placement: isOk ? p.placement : null,
+        points: isOk ? p.points : 0,
+        timeMs: (!isField && p.timeSec) ? Math.round(parseFloat(p.timeSec) * 1000) : null,
+        distanceM: (isField && p.distanceM) ? parseFloat(p.distanceM) : null,
+        tied: isOk ? !!p.tied : false,
+        status: p.status || 'OK'
+      };
+    });
 
     saveResults.mutate({ id: selectedEventForResults.id, results: resultsPayload }, {
       onSuccess: () => {
@@ -1734,77 +1823,205 @@ export default function AthleticsPage() {
                       ) : (
                         /* MANUAL MODE */
                         <div className="space-y-3">
-                          {placements.map((p, idx) => {
-                            const num = idx + 1;
-                            const placeLabel = getPlacementLabel(num, modalPointsAllocation);
-                            const isField = isFieldEventName(selectedEventForResults?.name);
-                            return (
-                              <div key={num} className="grid grid-cols-1 md:grid-cols-4 gap-2 items-center text-xs">
-                                <label className="font-bold text-gray-500 uppercase">{placeLabel}</label>
-                                <select
-                                  required={num === 1}
-                                  value={p.teamId}
-                                  onChange={e => {
-                                    const updated = [...placements];
-                                    updated[idx].teamId = e.target.value;
-                                    setPlacements(updated);
-                                  }}
-                                  className="p-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100"
-                                >
-                                  <option value="">-- Select Team --</option>
-                                  {teams?.map(t => (
-                                    <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
-                                  ))}
-                                </select>
-                                <div className="relative">
-                                  <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                                  <input
-                                    type="text"
-                                    placeholder="Athlete / Swimmer (Optional)"
-                                    value={p.athleteName || ''}
-                                    onChange={e => {
-                                      const updated = [...placements];
-                                      updated[idx].athleteName = e.target.value;
-                                      setPlacements(updated);
-                                    }}
-                                    className="w-full pl-7 pr-2 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
-                                  />
-                                </div>
-                                {isField ? (
-                                  <div className="relative flex items-center">
-                                    <input
-                                      type="number"
-                                      step="0.01"
-                                      min="0"
-                                      placeholder="Distance (e.g. 6.45)"
-                                      value={p.distanceM || ''}
-                                      onChange={e => {
-                                        const updated = [...placements];
-                                        updated[idx].distanceM = e.target.value;
-                                        setPlacements(updated);
-                                      }}
-                                      className="w-full p-2 pr-6 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 font-mono text-xs"
-                                    />
-                                    <span className="absolute right-2 text-[10px] font-bold text-gray-400">m</span>
-                                  </div>
-                                ) : (
-                                  <input
-                                    type="number"
-                                    step="0.001"
-                                    min="0"
-                                    placeholder="Time sec (optional)"
-                                    value={p.timeSec}
-                                    onChange={e => {
-                                      const updated = [...placements];
-                                      updated[idx].timeSec = e.target.value;
-                                      setPlacements(updated);
-                                    }}
-                                    className="p-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 font-mono text-xs"
-                                  />
-                                )}
-                              </div>
-                            );
-                          })}
+                          <div className="p-3 bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/40 rounded-xl text-xs flex items-start gap-2 text-amber-800 dark:text-amber-300">
+                            <Award size={16} className="shrink-0 mt-0.5 text-amber-500" />
+                            <div>
+                              <p className="font-bold">Manual Placement &amp; Status Mode</p>
+                              <p className="text-[11px] opacity-80 mt-0.5 leading-relaxed">
+                                Enter team placements in order of finish. Record legal results with awarded points, or assign a status such as DSQ, False Start (FS), DNF, DNS, or FOUL with optional infraction notes.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800">
+                            <table className="w-full text-xs">
+                              <thead className="bg-gray-50/90 dark:bg-gray-800/50 border-b border-gray-200 dark:border-gray-800 text-gray-500 font-semibold">
+                                <tr>
+                                  <th className="py-2 px-2 text-left w-12">Pos</th>
+                                  <th className="py-2 px-2 text-left w-48">Team</th>
+                                  <th className="py-2 px-2 text-left min-w-[170px]">Athlete (Optional)</th>
+                                  <th className="py-2 px-2 text-center w-28">{isFieldEventName(selectedEventForResults?.name) ? 'Dist (m)' : 'Time (sec)'}</th>
+                                  <th className="py-2 px-2 text-center w-28">Status</th>
+                                  <th className="py-2 px-2 text-center w-24">Rank &amp; Pts</th>
+                                  <th className="py-2 px-1 text-center w-7"></th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-100 dark:divide-gray-800 bg-white dark:bg-gray-900">
+                                {computeManualPlacements(placements, modalPointsAllocation).map((p, idx) => {
+                                  const badge = getPlacementBadge(p.placement, p.tied, p.status, p.points);
+                                  const isSpecial = p.status && p.status !== 'OK';
+                                  const isField = isFieldEventName(selectedEventForResults?.name);
+                                  return (
+                                    <tr key={idx} className="hover:bg-gray-50/60 dark:hover:bg-gray-800/30 transition-colors">
+                                      <td className="py-2 px-2 font-bold text-gray-500 align-top pt-3">
+                                        <div className="flex flex-col items-start gap-1">
+                                          <span className="w-6 h-6 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-mono">
+                                            P{idx + 1}
+                                          </span>
+                                          {idx > 0 && !isSpecial && (
+                                            <label className="flex items-center gap-1 text-[9px] text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 cursor-pointer select-none" title="Tie (dead-heat) with above competitor">
+                                              <input
+                                                type="checkbox"
+                                                checked={!!p.tied}
+                                                onChange={e => {
+                                                  const updated = [...placements];
+                                                  updated[idx].tied = e.target.checked;
+                                                  setPlacements(updated);
+                                                }}
+                                                className="w-3 h-3 text-amber-600 rounded border-gray-300 focus:ring-amber-500"
+                                              />
+                                              <span>Tie</span>
+                                            </label>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <select
+                                          value={p.teamId}
+                                          onChange={e => {
+                                            const updated = [...placements];
+                                            updated[idx].teamId = e.target.value;
+                                            setPlacements(updated);
+                                          }}
+                                          className="w-full p-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs"
+                                        >
+                                          <option value="">-- Select Team --</option>
+                                          {teams?.map(t => (
+                                            <option key={t.id} value={t.id}>{t.name} ({t.code})</option>
+                                          ))}
+                                        </select>
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        <div className="relative">
+                                          <User size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                                          <input
+                                            type="text"
+                                            placeholder="Athlete / Swimmer (Optional)"
+                                            value={p.athleteName || ''}
+                                            onChange={e => {
+                                              const updated = [...placements];
+                                              updated[idx].athleteName = e.target.value;
+                                              setPlacements(updated);
+                                            }}
+                                            className="w-full pl-7 pr-2 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 text-xs placeholder:text-gray-400"
+                                          />
+                                        </div>
+                                        {isSpecial && (
+                                          <div className="mt-1 flex flex-col gap-1">
+                                            <input
+                                              type="text"
+                                              placeholder="Infraction reason / note (optional)"
+                                              value={p.notes || ''}
+                                              onChange={e => {
+                                                const updated = [...placements];
+                                                updated[idx].notes = e.target.value;
+                                                setPlacements(updated);
+                                              }}
+                                              className="w-full px-2 py-1 bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 rounded text-[11px] text-rose-700 dark:text-rose-300 placeholder:text-rose-400"
+                                            />
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-2 align-top pt-2.5">
+                                        {isField ? (
+                                          <DistanceInput
+                                            value={p.distanceM || ''}
+                                            disabled={isSpecial}
+                                            onChange={newDist => {
+                                              const updated = [...placements];
+                                              updated[idx].distanceM = newDist;
+                                              setPlacements(updated);
+                                            }}
+                                          />
+                                        ) : (
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            placeholder="0.00"
+                                            disabled={isSpecial}
+                                            value={p.timeSec || ''}
+                                            onChange={e => {
+                                              const updated = [...placements];
+                                              updated[idx].timeSec = e.target.value;
+                                              setPlacements(updated);
+                                            }}
+                                            className="w-full p-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 font-mono text-xs text-center disabled:opacity-40"
+                                          />
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-2 text-center align-top pt-2.5">
+                                        <select
+                                          value={p.status || 'OK'}
+                                          onChange={e => {
+                                            const updated = [...placements];
+                                            updated[idx].status = e.target.value;
+                                            if (e.target.value !== 'OK') {
+                                              updated[idx].tied = false;
+                                            }
+                                            setPlacements(updated);
+                                          }}
+                                          className={`w-full p-1.5 rounded-lg border text-xs font-semibold ${p.status === 'OK' || !p.status
+                                              ? 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                                              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold'
+                                            }`}
+                                        >
+                                          <option value="OK">OK</option>
+                                          <option value="DSQ">DSQ (Disqualified)</option>
+                                          <option value="FS">FS (False Start)</option>
+                                          <option value="DNF">DNF (Did Not Finish)</option>
+                                          <option value="DNS">DNS (Did Not Start)</option>
+                                          {isField && (
+                                            <>
+                                              <option value="FOUL">FOUL</option>
+                                              <option value="NM">NM (No Mark)</option>
+                                            </>
+                                          )}
+                                        </select>
+                                      </td>
+                                      <td className="py-2 px-2 text-center align-top pt-2.5">
+                                        <div className="flex flex-col items-center">
+                                          <span className={`px-2 py-0.5 rounded-full text-[10px] border ${badge.bgClass}`}>
+                                            {badge.label}
+                                          </span>
+                                          {badge.pointsText && (
+                                            <span className="text-[10px] text-gray-500 dark:text-gray-400 font-bold mt-0.5">
+                                              {badge.pointsText}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-1 text-center align-top pt-3">
+                                        {placements.length > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemovePlacement(idx)}
+                                            className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors"
+                                            title="Remove Position"
+                                          >
+                                            <Trash2 size={13} />
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="flex justify-between items-center pt-1">
+                            <button
+                              type="button"
+                              onClick={handleAddPlacement}
+                              className="px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                            >
+                              <Plus size={14} /> Add Position
+                            </button>
+                            <span className="text-[11px] text-gray-400">
+                              {placements.filter(p => p.teamId && (p.status === 'OK' || !p.status)).length} placed, {placements.filter(p => p.teamId && p.status && p.status !== 'OK').length} infractions / unplaced
+                            </span>
+                          </div>
                         </div>
                       )}
 

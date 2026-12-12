@@ -214,8 +214,157 @@ async function migrate() {
           ('support_email', 'support@fixturegrid.co.zw', 'branding', 'Official superadmin support contact email'),
           ('maintenance_mode', 'false', 'security', 'When true, non-superadmin users see an under-maintenance screen'),
           ('maintenance_message', 'Platform undergoing scheduled maintenance. Please check back shortly.', 'security', 'Notice displayed during maintenance mode'),
-          ('allow_public_registration', 'true', 'security', 'Whether new organizers can create workspaces without prior invite')
+          ('allow_public_registration', 'true', 'security', 'Whether new organizers can create workspaces without prior invite'),
+          ('term_price_usd', '150', 'billing', 'Fixed per-term subscription price per school'),
+          ('annual_price_usd', '400', 'billing', 'Fixed annual subscription price per school'),
+          ('term_duration_days', '120', 'billing', 'License duration in days for a per-term payment'),
+          ('annual_duration_days', '365', 'billing', 'License duration in days for an annual payment'),
+          ('currency_symbol', '$', 'billing', 'Currency symbol displayed on payment screens'),
+          ('payment_instructions', 'Pay via Bank Transfer / EcoCash / InnBucks using your School Reference Code, then upload your Proof of Payment below for instant activation.', 'billing', 'Payment instructions shown to schools on the registration and login payment gate')
       ON CONFLICT (key) DO NOTHING;
+
+      -- 6. Seasons, School Records, CRM, Paid-Only Activation, Payment Ledger, Broadcasts & Support
+      ALTER TABLE organizations
+      ADD COLUMN IF NOT EXISTS archive_mode BOOLEAN DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS is_demo BOOLEAN DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS billing_cycle VARCHAR(20) DEFAULT 'term',
+      ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(40),
+      ADD COLUMN IF NOT EXISTS crm_stage VARCHAR(30) DEFAULT 'active_client',
+      ADD COLUMN IF NOT EXISTS school_type VARCHAR(40) DEFAULT 'high_school',
+      ADD COLUMN IF NOT EXISTS province_region VARCHAR(80);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_single_demo_org
+        ON organizations(is_demo) WHERE is_demo = TRUE;
+
+      CREATE TABLE IF NOT EXISTS seasons (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          name VARCHAR(120) NOT NULL,
+          year INT DEFAULT EXTRACT(YEAR FROM NOW())::int,
+          term VARCHAR(40) DEFAULT 'Term 1',
+          status VARCHAR(20) DEFAULT 'active',
+          is_current BOOLEAN DEFAULT FALSE,
+          start_date DATE,
+          end_date DATE,
+          archived_at TIMESTAMP,
+          archived_by INT REFERENCES users(id) ON DELETE SET NULL,
+          summary_snapshot JSONB DEFAULT '{}'::jsonb,
+          notes TEXT,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(organization_id);
+
+      ALTER TABLE fixtures
+      ADD COLUMN IF NOT EXISTS season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE;
+
+      ALTER TABLE athletics_events
+      ADD COLUMN IF NOT EXISTS season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE;
+
+      CREATE TABLE IF NOT EXISTS school_records (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+          sport_name VARCHAR(80) NOT NULL,
+          event_name VARCHAR(120) NOT NULL,
+          category VARCHAR(60) DEFAULT 'Open',
+          record_type VARCHAR(30) DEFAULT 'time',
+          record_value VARCHAR(60) NOT NULL,
+          numeric_value NUMERIC(12, 3),
+          holder_name VARCHAR(150) NOT NULL,
+          team_name VARCHAR(100),
+          team_code VARCHAR(20),
+          achieved_at DATE DEFAULT CURRENT_DATE,
+          season_name VARCHAR(120),
+          is_active BOOLEAN DEFAULT TRUE,
+          notes TEXT,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS school_contacts (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          name VARCHAR(120) NOT NULL,
+          role VARCHAR(60) DEFAULT 'Sports Director',
+          email VARCHAR(120),
+          phone VARCHAR(40),
+          is_primary BOOLEAN DEFAULT FALSE,
+          notes TEXT,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS school_crm_notes (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          author_id INT REFERENCES users(id) ON DELETE SET NULL,
+          author_name VARCHAR(100),
+          category VARCHAR(30) DEFAULT 'general',
+          content TEXT NOT NULL,
+          follow_up_date DATE,
+          is_pinned BOOLEAN DEFAULT FALSE,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS activation_codes (
+          id SERIAL PRIMARY KEY,
+          code VARCHAR(32) UNIQUE NOT NULL,
+          billing_cycle VARCHAR(20) NOT NULL DEFAULT 'term',
+          duration_days INT NOT NULL DEFAULT 120,
+          amount_usd NUMERIC(10, 2) NOT NULL DEFAULT 150.00,
+          school_hint VARCHAR(150),
+          created_by INT REFERENCES users(id) ON DELETE SET NULL,
+          redeemed_by_org_id INT REFERENCES organizations(id) ON DELETE SET NULL,
+          redeemed_at TIMESTAMP,
+          expires_at TIMESTAMP,
+          is_revoked BOOLEAN DEFAULT FALSE,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS payment_ledger (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          receipt_number VARCHAR(40) UNIQUE NOT NULL,
+          billing_cycle VARCHAR(20) NOT NULL DEFAULT 'term',
+          amount_usd NUMERIC(10, 2) NOT NULL DEFAULT 150.00,
+          duration_days INT NOT NULL DEFAULT 120,
+          payment_method VARCHAR(40) DEFAULT 'pop_bank_transfer',
+          payment_reference VARCHAR(60),
+          pop_file_url VARCHAR(255),
+          approved_by INT REFERENCES users(id) ON DELETE SET NULL,
+          notes TEXT,
+          paid_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS platform_broadcasts (
+          id SERIAL PRIMARY KEY,
+          title VARCHAR(150) NOT NULL,
+          message TEXT NOT NULL,
+          target_audience VARCHAR(30) DEFAULT 'all',
+          priority VARCHAR(20) DEFAULT 'info',
+          is_active BOOLEAN DEFAULT TRUE,
+          expires_at TIMESTAMP,
+          created_by INT REFERENCES users(id) ON DELETE SET NULL,
+          created_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS support_tickets (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          user_id INT REFERENCES users(id) ON DELETE SET NULL,
+          reporter_name VARCHAR(120),
+          reporter_email VARCHAR(120),
+          subject VARCHAR(180) NOT NULL,
+          description TEXT NOT NULL,
+          category VARCHAR(40) DEFAULT 'general',
+          priority VARCHAR(20) DEFAULT 'normal',
+          status VARCHAR(20) DEFAULT 'open',
+          admin_reply TEXT,
+          resolved_by INT REFERENCES users(id) ON DELETE SET NULL,
+          resolved_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT NOW(),
+          updated_at TIMESTAMP DEFAULT NOW()
+      );
     `);
     console.log('Migration successful');
   } catch (err) {

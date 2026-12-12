@@ -41,7 +41,11 @@ router.post('/adverts', authMiddleware, requireMediaOrAdmin, async (req, res) =>
       display_duration_seconds = 10,
       display_type = 'both',
       is_active = true,
-      sort_order = 0
+      sort_order = 0,
+      sponsor_tier = 'partner',
+      voucher_title,
+      voucher_description,
+      cta_label
     } = req.body;
 
     if (!title || !title.trim()) {
@@ -52,8 +56,8 @@ router.post('/adverts', authMiddleware, requireMediaOrAdmin, async (req, res) =>
 
     const result = await query(
       `INSERT INTO tv_adverts 
-       (organization_id, title, tagline, banner_url, logo_url, website_url, display_duration_seconds, display_type, is_active, sort_order)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       (organization_id, title, tagline, banner_url, logo_url, website_url, display_duration_seconds, display_type, is_active, sort_order, sponsor_tier, voucher_title, voucher_description, cta_label)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         req.orgId,
@@ -65,7 +69,11 @@ router.post('/adverts', authMiddleware, requireMediaOrAdmin, async (req, res) =>
         Math.max(3, Math.min(60, duration)),
         display_type || 'both',
         is_active ?? true,
-        parseInt(sort_order, 10) || 0
+        parseInt(sort_order, 10) || 0,
+        sponsor_tier || 'partner',
+        voucher_title ? voucher_title.trim() : null,
+        voucher_description ? voucher_description.trim() : null,
+        cta_label ? cta_label.trim() : null
       ]
     );
 
@@ -95,7 +103,11 @@ router.put('/adverts/:id', authMiddleware, requireMediaOrAdmin, async (req, res)
       display_duration_seconds,
       display_type,
       is_active,
-      sort_order
+      sort_order,
+      sponsor_tier,
+      voucher_title,
+      voucher_description,
+      cta_label
     } = req.body;
 
     // Verify ownership
@@ -112,8 +124,9 @@ router.put('/adverts/:id', authMiddleware, requireMediaOrAdmin, async (req, res)
     const result = await query(
       `UPDATE tv_adverts
        SET title = $1, tagline = $2, banner_url = $3, logo_url = $4, website_url = $5,
-           display_duration_seconds = $6, display_type = $7, is_active = $8, sort_order = $9
-       WHERE id = $10 AND organization_id = $11
+           display_duration_seconds = $6, display_type = $7, is_active = $8, sort_order = $9,
+           sponsor_tier = $10, voucher_title = $11, voucher_description = $12, cta_label = $13
+       WHERE id = $14 AND organization_id = $15
        RETURNING *`,
       [
         title !== undefined ? title.trim() : current.title,
@@ -125,6 +138,10 @@ router.put('/adverts/:id', authMiddleware, requireMediaOrAdmin, async (req, res)
         display_type !== undefined ? display_type : current.display_type,
         is_active !== undefined ? is_active : current.is_active,
         sort_order !== undefined ? parseInt(sort_order, 10) || 0 : current.sort_order,
+        sponsor_tier !== undefined ? sponsor_tier : (current.sponsor_tier || 'partner'),
+        voucher_title !== undefined ? (voucher_title ? voucher_title.trim() : null) : current.voucher_title,
+        voucher_description !== undefined ? (voucher_description ? voucher_description.trim() : null) : current.voucher_description,
+        cta_label !== undefined ? (cta_label ? cta_label.trim() : null) : current.cta_label,
         id,
         req.orgId
       ]
@@ -362,12 +379,14 @@ router.get('/feed', authMiddleware, requireMediaOrAdmin, async (req, res) => {
     const result = await query(
       `SELECT p.*, s.name as sport_name,
               f.round, f.score_a, f.score_b,
-              ta.name as team_a_name, tb.name as team_b_name
+              ta.name as team_a_name, tb.name as team_b_name,
+              u.name as posted_by_name, u.email as posted_by_email, u.role as posted_by_role
        FROM spectator_feed_posts p
        LEFT JOIN sports s ON p.sport_id = s.id
        LEFT JOIN fixtures f ON p.fixture_id = f.id
        LEFT JOIN teams ta ON f.team_a_id = ta.id
        LEFT JOIN teams tb ON f.team_b_id = tb.id
+       LEFT JOIN users u ON p.created_by_user_id = u.id
        WHERE p.organization_id = $1
        ORDER BY p.created_at DESC`,
       [req.orgId]
@@ -385,6 +404,7 @@ router.post('/feed', authMiddleware, requireMediaOrAdmin, async (req, res) => {
       caption,
       media_type = 'image',
       media_url,
+      media_urls,
       thumbnail_url,
       duration_seconds = 0,
       is_story_highlight = false,
@@ -394,16 +414,27 @@ router.post('/feed', authMiddleware, requireMediaOrAdmin, async (req, res) => {
       author_name
     } = req.body;
 
-    if (!media_url) {
+    let urls = Array.isArray(media_urls) ? media_urls.filter(Boolean) : [];
+    let primaryUrl = media_url;
+    if (!primaryUrl && urls.length > 0) {
+      primaryUrl = urls[0];
+    }
+    if (urls.length === 0 && primaryUrl) {
+      urls = [primaryUrl];
+    }
+
+    if (!primaryUrl) {
       return res.status(400).json({ error: 'Media URL is required' });
     }
 
-    const postAuthor = author_name?.trim() || req.user?.name || 'Official Media Desk';
+    const postAuthor = author_name?.trim() || req.user?.name || req.user?.email || 'Official Media Desk';
+    const createdByUserId = req.user?.id || null;
+    const createdByEmail = req.user?.email || null;
 
     const result = await query(
       `INSERT INTO spectator_feed_posts
-       (organization_id, fixture_id, sport_id, author_name, caption, media_type, media_url, thumbnail_url, duration_seconds, is_story_highlight, story_title)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       (organization_id, fixture_id, sport_id, author_name, caption, media_type, media_url, media_urls, thumbnail_url, duration_seconds, is_story_highlight, story_title, created_by_user_id, created_by_email)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         req.orgId,
@@ -412,15 +443,23 @@ router.post('/feed', authMiddleware, requireMediaOrAdmin, async (req, res) => {
         postAuthor,
         caption?.trim() || '',
         media_type,
-        media_url,
+        primaryUrl,
+        JSON.stringify(urls),
         thumbnail_url || null,
         parseInt(duration_seconds, 10) || 0,
         Boolean(is_story_highlight),
-        story_title?.trim() || null
+        story_title?.trim() || null,
+        createdByUserId,
+        createdByEmail
       ]
     );
 
-    const post = result.rows[0];
+    const post = {
+      ...result.rows[0],
+      posted_by_name: req.user?.name || postAuthor,
+      posted_by_email: createdByEmail,
+      posted_by_role: req.user?.role || 'media_manager'
+    };
 
     if (req.io) {
       req.io.to(`tenant-${req.orgId}`).emit('spectator-feed-updated', { action: 'create', post });
@@ -436,14 +475,25 @@ router.post('/feed', authMiddleware, requireMediaOrAdmin, async (req, res) => {
 router.delete('/feed/:id', authMiddleware, requireMediaOrAdmin, async (req, res) => {
   try {
     const { id } = req.params;
-    const result = await query(
-      'DELETE FROM spectator_feed_posts WHERE id = $1 AND organization_id = $2 RETURNING id',
+
+    const checkRes = await query(
+      'SELECT id, created_by_user_id FROM spectator_feed_posts WHERE id = $1 AND organization_id = $2',
       [id, req.orgId]
     );
 
-    if (result.rows.length === 0) {
+    if (checkRes.rows.length === 0) {
       return res.status(404).json({ error: 'Post not found' });
     }
+
+    const post = checkRes.rows[0];
+    if (req.user.role === 'media_manager' && Number(post.created_by_user_id) !== Number(req.user.id)) {
+      return res.status(403).json({ error: 'Forbidden: You can only delete content that you posted' });
+    }
+
+    await query(
+      'DELETE FROM spectator_feed_posts WHERE id = $1 AND organization_id = $2',
+      [id, req.orgId]
+    );
 
     if (req.io) {
       req.io.to(`tenant-${req.orgId}`).emit('spectator-feed-updated', { action: 'delete', id: parseInt(id, 10) });

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { query } from '../db.js';
 import { classifySport } from '../lib/sportClassifier.js';
 import { calculateStandings } from '../lib/scoringEngine.js';
+import { getPlatformPricing } from '../lib/pricing-helper.js';
 
 const router = Router();
 
@@ -43,6 +44,16 @@ router.use((req, res, next) => {
   res.set('Expires', '0');
   res.set('Surrogate-Control', 'no-store');
   next();
+});
+
+// GET /api/public/pricing (Fixed Per-Term & Annual pricing + single demo workspace slug)
+router.get('/pricing', async (req, res) => {
+  try {
+    const pricing = await getPlatformPricing();
+    res.json(pricing);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // GET /api/public/events/:eventSlug
@@ -121,7 +132,7 @@ router.get('/events/:eventSlug/fixtures', async (req, res) => {
         JOIN teams b ON f.team_b_id = b.id
         JOIN venues v ON f.venue_id = v.id
         JOIN sports s ON f.sport_id = s.id
-        WHERE f.organization_id = $1
+        WHERE f.organization_id = $1 AND COALESCE(f.is_archived, FALSE) = FALSE
       `;
       const fParams = [orgId];
       let fIdx = 2;
@@ -202,7 +213,7 @@ router.get('/events/:eventSlug/fixtures', async (req, res) => {
         FROM athletics_events ae
         LEFT JOIN venues v ON ae.venue_id = v.id
         JOIN sports s ON ae.sport_id = s.id
-        WHERE ae.organization_id = $1
+        WHERE ae.organization_id = $1 AND COALESCE(ae.is_archived, FALSE) = FALSE
       `;
       const aParams = [orgId];
       let aIdx = 2;
@@ -969,6 +980,185 @@ router.post('/events/:eventSlug/feed/:postId/share', async (req, res) => {
 
     if (updateRes.rows.length === 0) {
       return res.status(404).json({ error: 'Post not found' });
+    }
+
+    res.json(updateRes.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/public/events/:eventSlug/spirit-cheers
+// Returns live cheer counts per team/house
+router.get('/events/:eventSlug/spirit-cheers', async (req, res) => {
+  try {
+    const { eventSlug } = req.params;
+    const orgRes = await query('SELECT id FROM organizations WHERE slug = $1', [eventSlug]);
+    if (orgRes.rows.length === 0) {
+      return res.status(404).json({ error: `Event not found: ${eventSlug}` });
+    }
+    const orgId = orgRes.rows[0].id;
+
+    const cheersRes = await query(
+      `SELECT team_identifier, team_name, cheer_count 
+       FROM spectator_spirit_cheers 
+       WHERE organization_id = $1`,
+      [orgId]
+    );
+
+    const cheersMap = {};
+    let totalCheers = 0;
+    cheersRes.rows.forEach(r => {
+      const count = parseInt(r.cheer_count, 10) || 0;
+      cheersMap[r.team_identifier] = count;
+      totalCheers += count;
+    });
+
+    res.json({
+      cheers: cheersMap,
+      totalCheers,
+      items: cheersRes.rows
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const MAX_SPIRIT_CHEERS_PER_DEVICE = 5;
+const spiritDeviceCheers = new Map(); // `${orgId}:${deviceId}` -> count
+
+// POST /api/public/events/:eventSlug/spirit-cheers
+// Increments live cheer count for a team/house (rate-limited per fan device) and broadcasts via socket
+router.post('/events/:eventSlug/spirit-cheers', async (req, res) => {
+  try {
+    const { eventSlug } = req.params;
+    const { teamIdentifier, teamName, deviceId } = req.body;
+    if (!teamIdentifier) {
+      return res.status(400).json({ error: 'teamIdentifier is required' });
+    }
+
+    const orgRes = await query('SELECT id FROM organizations WHERE slug = $1', [eventSlug]);
+    if (orgRes.rows.length === 0) {
+      return res.status(404).json({ error: `Event not found: ${eventSlug}` });
+    }
+    const orgId = orgRes.rows[0].id;
+
+    // Enforce max cheers per device per tournament
+    const cleanDeviceId = deviceId ? String(deviceId).trim().slice(0, 100) : null;
+    if (cleanDeviceId) {
+      const deviceKey = `${orgId}:${cleanDeviceId}`;
+      const usedCount = spiritDeviceCheers.get(deviceKey) || 0;
+      if (usedCount >= MAX_SPIRIT_CHEERS_PER_DEVICE) {
+        return res.status(429).json({
+          error: `You have reached the maximum of ${MAX_SPIRIT_CHEERS_PER_DEVICE} cheers for this tournament!`,
+          limitReached: true
+        });
+      }
+      spiritDeviceCheers.set(deviceKey, usedCount + 1);
+    }
+
+    const upsertRes = await query(
+      `INSERT INTO spectator_spirit_cheers (organization_id, team_identifier, team_name, cheer_count, updated_at)
+       VALUES ($1, $2, $3, 1, NOW())
+       ON CONFLICT (organization_id, team_identifier)
+       DO UPDATE SET cheer_count = spectator_spirit_cheers.cheer_count + 1, updated_at = NOW()
+       RETURNING team_identifier, cheer_count`,
+      [orgId, String(teamIdentifier), teamName || 'Team']
+    );
+
+    const updated = upsertRes.rows[0];
+
+    // Compute updated total
+    const totalRes = await query(
+      `SELECT COALESCE(SUM(cheer_count), 0)::int AS total FROM spectator_spirit_cheers WHERE organization_id = $1`,
+      [orgId]
+    );
+    const totalCheers = totalRes.rows[0]?.total || updated.cheer_count;
+
+    if (req.io) {
+      req.io.to(`tenant-${eventSlug}`).emit('spirit-cheer-updated', {
+        teamIdentifier: updated.team_identifier,
+        cheerCount: updated.cheer_count,
+        totalCheers
+      });
+    }
+
+    res.json({
+      teamIdentifier: updated.team_identifier,
+      cheerCount: updated.cheer_count,
+      totalCheers
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/public/events/:eventSlug/sponsors
+// Returns active sponsors for the spectator Swipeable Hub
+router.get('/events/:eventSlug/sponsors', async (req, res) => {
+  try {
+    const { eventSlug } = req.params;
+    const orgRes = await query('SELECT id FROM organizations WHERE slug = $1', [eventSlug]);
+    if (orgRes.rows.length === 0) {
+      return res.status(404).json({ error: `Event not found: ${eventSlug}` });
+    }
+    const orgId = orgRes.rows[0].id;
+
+    const sponsorsRes = await query(
+      `SELECT id, title, tagline, banner_url, logo_url, website_url, sponsor_tier,
+              voucher_title, voucher_description, cta_label,
+              impressions_count, clicks_count, claims_count
+       FROM tv_adverts
+       WHERE organization_id = $1 AND is_active = TRUE
+       ORDER BY
+         CASE sponsor_tier
+           WHEN 'title' THEN 1
+           WHEN 'gold' THEN 2
+           WHEN 'silver' THEN 3
+           ELSE 4
+         END ASC,
+         sort_order ASC, id ASC`,
+      [orgId]
+    );
+
+    res.json({ sponsors: sponsorsRes.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/public/events/:eventSlug/sponsors/:id/track
+// Increments impression, click, or voucher claim telemetry for Sponsor ROI
+router.post('/events/:eventSlug/sponsors/:id/track', async (req, res) => {
+  try {
+    const { eventSlug, id } = req.params;
+    const { action } = req.body;
+    const columnMap = {
+      impression: 'impressions_count',
+      click: 'clicks_count',
+      claim: 'claims_count'
+    };
+    const col = columnMap[action];
+    if (!col) {
+      return res.status(400).json({ error: 'Invalid tracking action' });
+    }
+
+    const orgRes = await query('SELECT id FROM organizations WHERE slug = $1', [eventSlug]);
+    if (orgRes.rows.length === 0) {
+      return res.status(404).json({ error: `Event not found: ${eventSlug}` });
+    }
+    const orgId = orgRes.rows[0].id;
+
+    const updateRes = await query(
+      `UPDATE tv_adverts
+       SET ${col} = COALESCE(${col}, 0) + 1
+       WHERE id = $1 AND organization_id = $2
+       RETURNING id, impressions_count, clicks_count, claims_count`,
+      [id, orgId]
+    );
+
+    if (updateRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Sponsor not found' });
     }
 
     res.json(updateRes.rows[0]);

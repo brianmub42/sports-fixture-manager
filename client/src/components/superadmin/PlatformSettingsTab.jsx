@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { superadminApi } from '../../api.js';
-import { Settings, Save, RefreshCw, CreditCard, Shield, Globe, AlertTriangle, Check } from 'lucide-react';
+import { Settings, Save, RefreshCw, CreditCard, Shield, Globe, AlertTriangle, Check, KeyRound, Plus, Copy, Trash2 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext.jsx';
 
 export default function PlatformSettingsTab() {
@@ -9,10 +9,35 @@ export default function PlatformSettingsTab() {
   const { showToast } = useToast();
 
   const [form, setForm] = useState({});
+  const [newCodeCycle, setNewCodeCycle] = useState('term');
+  const [newCodeHint, setNewCodeHint] = useState('');
 
   const { data, isLoading } = useQuery({
     queryKey: ['superadmin_platform_settings'],
     queryFn: () => superadminApi.getSettings().then(r => r.data)
+  });
+
+  const { data: activationCodes = [], refetch: refetchCodes } = useQuery({
+    queryKey: ['superadmin_activation_codes'],
+    queryFn: () => superadminApi.getActivationCodes().then(r => r.data)
+  });
+
+  const createCodeMutation = useMutation({
+    mutationFn: (payload) => superadminApi.createActivationCode(payload).then(r => r.data),
+    onSuccess: (created) => {
+      refetchCodes();
+      setNewCodeHint('');
+      showToast(`Activation code ${created.code} generated!`, 'success');
+    },
+    onError: (err) => showToast(err.response?.data?.error || 'Failed to generate code', 'error')
+  });
+
+  const revokeCodeMutation = useMutation({
+    mutationFn: (id) => superadminApi.revokeActivationCode(id),
+    onSuccess: () => {
+      refetchCodes();
+      showToast('Activation code revoked', 'success');
+    }
   });
 
   useEffect(() => {
@@ -64,32 +89,30 @@ export default function PlatformSettingsTab() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Default Trial Term (Days)
+              Per-Term Price (USD)
             </label>
             <input
               type="number"
               min="1"
-              max="90"
-              value={form.default_trial_days || '14'}
-              onChange={(e) => setForm({ ...form, default_trial_days: e.target.value })}
+              value={form.term_price_usd || '150'}
+              onChange={(e) => setForm({ ...form, term_price_usd: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 font-semibold"
             />
-            <p className="text-[11px] text-slate-400 mt-1">Given to workspaces upon self-registration</p>
+            <p className="text-[11px] text-slate-400 mt-1">Fixed price per school term (default: $150)</p>
           </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Approved Term Extension (Days)
+              Annual Price (USD)
             </label>
             <input
               type="number"
               min="1"
-              max="365"
-              value={form.default_license_days || '120'}
-              onChange={(e) => setForm({ ...form, default_license_days: e.target.value })}
+              value={form.annual_price_usd || '400'}
+              onChange={(e) => setForm({ ...form, annual_price_usd: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 font-semibold"
             />
-            <p className="text-[11px] text-slate-400 mt-1">Granted when superadmin approves POP</p>
+            <p className="text-[11px] text-slate-400 mt-1">Fixed annual price per school (default: $400)</p>
           </div>
 
           <div>
@@ -104,9 +127,173 @@ export default function PlatformSettingsTab() {
               onChange={(e) => setForm({ ...form, grace_period_days: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 font-semibold"
             />
-            <p className="text-[11px] text-slate-400 mt-1">Days before an expired tenant gets suspended</p>
+            <p className="text-[11px] text-slate-400 mt-1">Days before an expired school is locked out</p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              Per-Term Duration (Days)
+            </label>
+            <input
+              type="number"
+              min="30"
+              max="200"
+              value={form.term_duration_days || '120'}
+              onChange={(e) => setForm({ ...form, term_duration_days: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 font-semibold"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              Annual Duration (Days)
+            </label>
+            <input
+              type="number"
+              min="300"
+              max="400"
+              value={form.annual_duration_days || '365'}
+              onChange={(e) => setForm({ ...form, annual_duration_days: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 font-semibold"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              Currency Symbol
+            </label>
+            <input
+              type="text"
+              maxLength={5}
+              value={form.currency_symbol || '$'}
+              onChange={(e) => setForm({ ...form, currency_symbol: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 font-semibold"
+            />
+          </div>
+
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              Payment Instructions (Shown to Schools on Registration &amp; Login Gate)
+            </label>
+            <textarea
+              rows={2}
+              value={form.payment_instructions || ''}
+              onChange={(e) => setForm({ ...form, payment_instructions: e.target.value })}
+              placeholder="Bank name, account number, EcoCash/InnBucks details..."
+              className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 font-medium"
+            />
           </div>
         </div>
+      </div>
+
+      {/* 1.5 Single-Use Pre-Paid Activation Codes */}
+      <div className="k-card p-5 space-y-4">
+        <div className="flex items-center gap-2 pb-3 border-b border-slate-150 dark:border-slate-800">
+          <div className="p-2 bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 rounded-xl">
+            <KeyRound size={18} />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">Pre-Paid Activation Codes</h3>
+            <p className="text-xs text-slate-400">Generate 1-click single-use codes for schools that paid upfront so they unlock instantly on signup</p>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <select
+            value={newCodeCycle}
+            onChange={(e) => setNewCodeCycle(e.target.value)}
+            className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+          >
+            <option value="term">Per Term ({form.currency_symbol || '$'}{form.term_price_usd || '150'} · {form.term_duration_days || '120'}d)</option>
+            <option value="annual">Annual ({form.currency_symbol || '$'}{form.annual_price_usd || '400'} · {form.annual_duration_days || '365'}d)</option>
+          </select>
+          <input
+            type="text"
+            value={newCodeHint}
+            onChange={(e) => setNewCodeHint(e.target.value)}
+            placeholder="School name / note (optional, e.g. Prince Edward)"
+            className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+          />
+          <button
+            type="button"
+            onClick={() => createCodeMutation.mutate({ billing_cycle: newCodeCycle, school_hint: newCodeHint })}
+            disabled={createCodeMutation.isPending}
+            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Plus size={14} />
+            <span>Generate Code</span>
+          </button>
+        </div>
+
+        {activationCodes.length > 0 && (
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase text-slate-500">
+                <tr>
+                  <th className="px-3 py-2 text-left">Code</th>
+                  <th className="px-3 py-2 text-left">Plan</th>
+                  <th className="px-3 py-2 text-left">Note / Redeemed By</th>
+                  <th className="px-3 py-2 text-left">Status</th>
+                  <th className="px-3 py-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {activationCodes.slice(0, 10).map((ac) => {
+                  const status = ac.redeemed_by_org_id ? 'Redeemed' : ac.is_revoked ? 'Revoked' : 'Ready';
+                  return (
+                    <tr key={ac.id}>
+                      <td className="px-3 py-2 font-mono font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <span>{ac.code}</span>
+                        {status === 'Ready' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(ac.code);
+                              showToast(`Copied ${ac.code}`, 'success');
+                            }}
+                            className="text-slate-400 hover:text-purple-500 cursor-pointer"
+                            title="Copy code"
+                          >
+                            <Copy size={12} />
+                          </button>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-semibold">
+                        {ac.billing_cycle === 'annual' ? 'Annual' : 'Term'} ({ac.duration_days}d · ${ac.amount_usd})
+                      </td>
+                      <td className="px-3 py-2 text-slate-500">
+                        {ac.redeemed_school_name || ac.school_hint || '—'}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          status === 'Ready'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : status === 'Redeemed'
+                              ? 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                        }`}>
+                          {status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {status === 'Ready' && (
+                          <button
+                            type="button"
+                            onClick={() => revokeCodeMutation.mutate(ac.id)}
+                            className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                            title="Revoke code"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* 2. Platform Branding & Contact */}
