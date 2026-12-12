@@ -25,6 +25,7 @@ import PublicWatchPage from './pages/PublicWatchPage.jsx';
 import MediaManager from './pages/MediaManager.jsx';
 import ReportsPage from './pages/ReportsPage.jsx';
 import SeasonsPage from './pages/SeasonsPage.jsx';
+import RankingsPage from './pages/RankingsPage.jsx';
 
 // Mobile Web App imports (mirroring Expo React Native Mobile App)
 import { MobileThemeProvider } from './mobile-app/contexts/MobileThemeContext.jsx';
@@ -78,6 +79,7 @@ function App() {
               <Route path="/athletics" element={<AthleticsPage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/seasons" element={<SeasonsPage />} />
+              <Route path="/rankings" element={<RankingsPage />} />
             </Route>
             <Route path="/superadmin" element={<SuperadminDashboard />} />
             <Route path="/login" element={<Login />} />

@@ -40,6 +40,7 @@ const categories = [
       { to: '/log', label: 'Log', icon: List },
       { to: '/reports', label: 'Tournament Reports', icon: FileText },
       { to: '/seasons', label: 'Seasons & Records', icon: Archive },
+      { to: '/rankings', label: 'National Rankings', icon: ShieldCheck, adminOnly: true },
     ]
   },
   {

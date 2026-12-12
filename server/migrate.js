@@ -365,6 +365,38 @@ async function migrate() {
           created_at TIMESTAMP DEFAULT NOW(),
           updated_at TIMESTAMP DEFAULT NOW()
       );
+
+      ALTER TABLE organizations
+      ADD COLUMN IF NOT EXISTS rankings_privacy_mode VARCHAR(30) DEFAULT 'school_only';
+
+      CREATE TABLE IF NOT EXISTS platform_rankings (
+          id SERIAL PRIMARY KEY,
+          organization_id INT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          season_id INT REFERENCES seasons(id) ON DELETE SET NULL,
+          source_type VARCHAR(30) NOT NULL DEFAULT 'athletics_result',
+          source_id INT NOT NULL,
+          discipline VARCHAR(50) NOT NULL,
+          canonical_event VARCHAR(80) NOT NULL,
+          raw_event_name VARCHAR(120),
+          age_group VARCHAR(30) DEFAULT 'Open',
+          gender VARCHAR(20) DEFAULT 'Open',
+          record_type VARCHAR(20) NOT NULL DEFAULT 'time',
+          display_value VARCHAR(40) NOT NULL,
+          numeric_value NUMERIC(12, 3) NOT NULL,
+          athlete_name VARCHAR(150),
+          is_athlete_protected BOOLEAN DEFAULT FALSE,
+          achieved_at DATE DEFAULT CURRENT_DATE,
+          season_year INT DEFAULT EXTRACT(YEAR FROM NOW())::int,
+          moderation_status VARCHAR(20) DEFAULT 'approved',
+          flag_reason TEXT,
+          force_school_only BOOLEAN DEFAULT FALSE,
+          verified_by INT REFERENCES users(id) ON DELETE SET NULL,
+          verified_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT NOW(),
+          UNIQUE(organization_id, source_type, source_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_platform_rankings_filter
+          ON platform_rankings(moderation_status, discipline, canonical_event, age_group, gender);
     `);
     console.log('Migration successful');
   } catch (err) {

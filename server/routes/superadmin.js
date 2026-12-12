@@ -10,6 +10,7 @@ import { computeSchoolHealth } from '../lib/school-health.js';
 import { archiveAndRolloverSeason, ensureCurrentSeason } from '../lib/season-service.js';
 import { getPlatformPricing } from '../lib/pricing-helper.js';
 import { applyBlueprintToOrg } from '../lib/blueprints.js';
+import { syncPlatformRankings } from '../lib/rankings-engine.js';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'kalife-2026-secret-key-change-in-production';
@@ -1737,6 +1738,86 @@ router.patch('/tickets/:id', async (req, res) => {
       [status || null, admin_reply !== undefined ? admin_reply : null, isResolved, req.user.id, req.params.id]
     );
     if (updated.rows.length === 0) return res.status(404).json({ error: 'Ticket not found' });
+    res.json(updated.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// 8. NATIONAL RANKINGS MODERATION & SAFEGUARDING QUEUE
+// =========================================================================
+
+// GET /api/superadmin/rankings
+router.get('/rankings', async (req, res) => {
+  try {
+    const { status = 'all' } = req.query;
+    const params = [];
+    let where = '';
+    if (status && status !== 'all') {
+      params.push(status);
+      where = `WHERE pr.moderation_status = $1`;
+    }
+    const result = await query(`
+      SELECT pr.*, o.name AS school_name, o.province_region,
+             COALESCE(o.rankings_privacy_mode, 'school_only') AS rankings_privacy_mode
+      FROM platform_rankings pr
+      JOIN organizations o ON pr.organization_id = o.id
+      ${where}
+      ORDER BY
+        CASE pr.moderation_status WHEN 'flagged' THEN 0 WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END,
+        pr.created_at DESC
+      LIMIT 150
+    `, params);
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/superadmin/rankings/sync-all
+router.post('/rankings/sync-all', async (req, res) => {
+  try {
+    const summary = await syncPlatformRankings(null);
+    res.json({ success: true, ...summary, message: `Rebuilt rankings: ${summary.synced} synced, ${summary.flagged} flagged.` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PATCH /api/superadmin/rankings/:id (Verify, Force School-Only, or Reject/Takedown)
+router.patch('/rankings/:id', async (req, res) => {
+  try {
+    const { moderation_status, force_school_only, is_athlete_protected, verify } = req.body;
+    const updated = await query(
+      `UPDATE platform_rankings
+       SET moderation_status = COALESCE($1, moderation_status),
+           force_school_only = COALESCE($2, force_school_only),
+           is_athlete_protected = COALESCE($3, is_athlete_protected),
+           verified_by = CASE WHEN $4 = TRUE THEN $5 ELSE verified_by END,
+           verified_at = CASE WHEN $4 = TRUE THEN NOW() ELSE verified_at END
+       WHERE id = $6
+       RETURNING *`,
+      [
+        moderation_status || null,
+        force_school_only !== undefined ? Boolean(force_school_only) : null,
+        is_athlete_protected !== undefined ? Boolean(is_athlete_protected) : null,
+        Boolean(verify),
+        req.user.id,
+        req.params.id
+      ]
+    );
+    if (updated.rows.length === 0) return res.status(404).json({ error: 'Ranking entry not found' });
+
+    await logSuperadminAction({
+      userId: req.user.id,
+      action: 'MODERATE_RANKING',
+      targetType: 'platform_ranking',
+      targetId: req.params.id,
+      details: req.body,
+      ipAddress: getClientIp(req)
+    });
+
     res.json(updated.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });

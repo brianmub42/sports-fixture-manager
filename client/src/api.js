@@ -297,6 +297,19 @@ export const superadminApi = {
   deleteBroadcast: (id) => api.delete(`/superadmin/broadcasts/${id}`),
   getTickets: () => api.get('/superadmin/tickets'),
   updateTicket: (id, data) => api.patch(`/superadmin/tickets/${id}`, data),
+
+  // National Rankings Moderation
+  getRankingsModeration: (status = 'all') => api.get('/superadmin/rankings', { params: { status } }),
+  syncAllRankings: () => api.post('/superadmin/rankings/sync-all'),
+  moderateRanking: (id, data) => api.patch(`/superadmin/rankings/${id}`, data),
+};
+
+export const rankingsApi = {
+  getFilters: () => api.get('/rankings/filters'),
+  getRankings: (params) => api.get('/rankings', { params }),
+  updatePrivacy: (rankings_privacy_mode) => api.patch('/rankings/privacy', { rankings_privacy_mode }),
+  toggleProtect: (id, is_athlete_protected) => api.patch(`/rankings/${id}/protect`, { is_athlete_protected }),
+  sync: () => api.post('/rankings/sync'),
 };
 
 export const supportApi = {

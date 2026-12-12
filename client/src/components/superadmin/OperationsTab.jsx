@@ -5,7 +5,7 @@ import { useToast } from '../../contexts/ToastContext.jsx';
 import { downloadOfficialReceiptPdf } from '../../utils/bursarAndSeasonPdf.js';
 import {
   DollarSign, Megaphone, LifeBuoy, FileDown, Plus, Trash2,
-  CheckCircle2, LogIn, Send, RefreshCw, Download
+  CheckCircle2, LogIn, Send, RefreshCw, Download, ShieldCheck, AlertTriangle, EyeOff
 } from 'lucide-react';
 
 export default function OperationsTab() {
@@ -34,6 +34,27 @@ export default function OperationsTab() {
   const { data: tickets = [] } = useQuery({
     queryKey: ['superadmin_tickets'],
     queryFn: () => superadminApi.getTickets().then((r) => r.data)
+  });
+
+  const { data: rankingsMod = [], refetch: refetchRankingsMod } = useQuery({
+    queryKey: ['superadmin_rankings_mod'],
+    queryFn: () => superadminApi.getRankingsModeration('all').then((r) => r.data)
+  });
+
+  const syncAllRankingsMutation = useMutation({
+    mutationFn: () => superadminApi.syncAllRankings().then((r) => r.data),
+    onSuccess: (res) => {
+      refetchRankingsMod();
+      showToast(res.message || 'All rankings rebuilt!', 'success');
+    }
+  });
+
+  const moderateRankingMutation = useMutation({
+    mutationFn: ({ id, data }) => superadminApi.moderateRanking(id, data),
+    onSuccess: () => {
+      refetchRankingsMod();
+      showToast('Ranking moderation updated!', 'success');
+    }
   });
 
   const createBcMutation = useMutation({
@@ -116,7 +137,8 @@ export default function OperationsTab() {
         {[
           { id: 'ledger', label: 'Revenue & Receipts Ledger', icon: DollarSign },
           { id: 'broadcasts', label: `Broadcast Center (${broadcasts.filter((b) => b.is_active).length})`, icon: Megaphone },
-          { id: 'tickets', label: `Support Queue (${openTicketsCount} Open)`, icon: LifeBuoy }
+          { id: 'tickets', label: `Support Queue (${openTicketsCount} Open)`, icon: LifeBuoy },
+          { id: 'rankings', label: `Rankings Moderation (${rankingsMod.filter((r) => r.moderation_status === 'flagged').length} Flagged)`, icon: ShieldCheck }
         ].map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
@@ -381,6 +403,107 @@ export default function OperationsTab() {
               </div>
             ))
           )}
+        </div>
+      )}
+      {/* SUB-TAB 4: NATIONAL RANKINGS MODERATION & CHILD SAFEGUARDING */}
+      {subTab === 'rankings' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-black text-slate-900 dark:text-white">National Rankings Moderation &amp; Safeguarding</h4>
+              <p className="text-xs text-slate-500">Verify top marks, catch impossible typos, enforce School-Only masking, or instant-takedown entries.</p>
+            </div>
+            <button
+              onClick={() => syncAllRankingsMutation.mutate()}
+              disabled={syncAllRankingsMutation.isPending}
+              className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw size={13} className={syncAllRankingsMutation.isPending ? 'animate-spin' : ''} />
+              <span>Rebuild All Rankings</span>
+            </button>
+          </div>
+
+          <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3 text-left">Event / Division</th>
+                    <th className="px-4 py-3 text-left">Mark</th>
+                    <th className="px-4 py-3 text-left">School / Privacy</th>
+                    <th className="px-4 py-3 text-left">Status</th>
+                    <th className="px-4 py-3 text-right">Moderation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {rankingsMod.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                        No ranking records synced yet. Click <strong>Rebuild All Rankings</strong> to scan all paid schools.
+                      </td>
+                    </tr>
+                  ) : (
+                    rankingsMod.map((r) => (
+                      <tr key={r.id}>
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-900 dark:text-white">{r.canonical_event} ({r.discipline})</div>
+                          <div className="text-[10px] text-slate-500">{r.age_group} · {r.gender}</div>
+                        </td>
+                        <td className="px-4 py-3 font-black text-indigo-600 dark:text-indigo-400">
+                          {r.display_value}
+                          {r.flag_reason && (
+                            <div className="text-[10px] font-medium text-rose-500 flex items-center gap-1 mt-0.5">
+                              <AlertTriangle size={11} /> {r.flag_reason}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-800 dark:text-slate-200">{r.school_name}</div>
+                          <div className="text-[10px] text-slate-400">
+                            Mode: {r.force_school_only ? 'Forced School-Only' : r.rankings_privacy_mode}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            r.moderation_status === 'approved'
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                              : r.moderation_status === 'flagged'
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                                : 'bg-slate-200 text-slate-600'
+                          }`}>
+                            {r.moderation_status}{r.verified_by ? ' ✓' : ''}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => moderateRankingMutation.mutate({ id: r.id, data: { moderation_status: 'approved', verify: true } })}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              Verify
+                            </button>
+                            <button
+                              onClick={() => moderateRankingMutation.mutate({ id: r.id, data: { moderation_status: 'approved', force_school_only: true } })}
+                              className="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"
+                              title="Force School-Only (Hide Child Name)"
+                            >
+                              <EyeOff size={11} /> School-Only
+                            </button>
+                            <button
+                              onClick={() => moderateRankingMutation.mutate({ id: r.id, data: { moderation_status: 'rejected' } })}
+                              className="px-2 py-1 rounded-lg bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 text-[10px] font-bold cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
     </div>
